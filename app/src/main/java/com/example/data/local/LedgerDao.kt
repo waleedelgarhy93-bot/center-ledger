@@ -8,6 +8,8 @@ import androidx.room.Query
 import androidx.room.Update
 import com.example.data.model.AttendanceEntity
 import com.example.data.model.CenterEntity
+import com.example.data.model.ClassSessionEntity
+import com.example.data.model.ExpenseEntity
 import com.example.data.model.GradeStageEntity
 import com.example.data.model.MonthlyRecordEntity
 import com.example.data.model.StudentEntity
@@ -173,4 +175,45 @@ interface LedgerDao {
 
     @Query("DELETE FROM attendance")
     suspend fun clearAttendance()
+
+    @Query("DELETE FROM attendance WHERE groupId = :groupId AND dateKey = :key")
+    suspend fun deleteAttendanceForSession(groupId: Long, key: String)
+
+    // --- Saved sessions ---
+    @Query("SELECT * FROM class_sessions WHERE groupId = :groupId ORDER BY sessionKey DESC")
+    fun observeSessions(groupId: Long): Flow<List<ClassSessionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSession(session: ClassSessionEntity)
+
+    @Query("DELETE FROM class_sessions WHERE groupId = :groupId AND sessionKey = :key")
+    suspend fun deleteSession(groupId: Long, key: String)
+
+    @Query("SELECT * FROM class_sessions ORDER BY id ASC")
+    suspend fun getAllSessions(): List<ClassSessionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSessions(list: List<ClassSessionEntity>)
+
+    @Query("DELETE FROM class_sessions")
+    suspend fun clearSessions()
+
+    // --- Expenses ---
+    @Query("SELECT * FROM expenses WHERE monthYear = :monthYear ORDER BY dateMillis DESC")
+    fun observeExpenses(monthYear: String): Flow<List<ExpenseEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertExpense(expense: ExpenseEntity)
+
+    @Delete
+    suspend fun deleteExpense(expense: ExpenseEntity)
+
+    @Query("SELECT * FROM expenses ORDER BY id ASC")
+    suspend fun getAllExpenses(): List<ExpenseEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExpenses(list: List<ExpenseEntity>)
+
+    @Query("DELETE FROM expenses")
+    suspend fun clearExpenses()
 }

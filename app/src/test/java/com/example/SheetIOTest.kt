@@ -42,3 +42,16 @@ class SheetIOTest {
         assertEquals("01001234567", s[0].parentPhone)
     }
 }
+
+class ArabicSearchTest {
+    @Test
+    fun forgivingArabic() {
+        org.junit.Assert.assertTrue(com.example.util.ArabicSearch.matches("منة الله", "منه"))
+        org.junit.Assert.assertTrue(com.example.util.ArabicSearch.matches("إياد محمد", "اياد"))
+        org.junit.Assert.assertTrue(com.example.util.ArabicSearch.matches("أياد", "اياد"))
+        org.junit.Assert.assertTrue(com.example.util.ArabicSearch.matches("مصطفى علي", "مصطفي"))
+        org.junit.Assert.assertTrue(com.example.util.ArabicSearch.matches("مُحَمَّد", "محمد"))
+        org.junit.Assert.assertTrue(com.example.util.ArabicSearch.matches("محمد أحمد علي", "علي احمد"))
+        org.junit.Assert.assertFalse(com.example.util.ArabicSearch.matches("سارة", "منه"))
+    }
+}

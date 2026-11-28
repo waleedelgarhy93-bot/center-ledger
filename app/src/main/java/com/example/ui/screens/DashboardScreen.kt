@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.AlertDialog
@@ -102,8 +103,12 @@ fun DashboardScreen(
     onDeleteGroup: (StudyGroupEntity) -> Unit,
     onOpenManageTaxonomy: () -> Unit,
     onOpenBackupRestore: () -> Unit,
-    onOpenPayments: () -> Unit
+    onOpenPayments: () -> Unit,
+    teacherName: String,
+    lockEnabled: Boolean,
+    onSaveSettings: (String, Boolean) -> Unit
 ) {
+    var showSettings by remember { mutableStateOf(false) }
     var showGroupDialog by remember { mutableStateOf(false) }
     var editingGroup by remember { mutableStateOf<StudyGroupEntity?>(null) }
     var deletingGroup by remember { mutableStateOf<GroupSummaryUi?>(null) }
@@ -148,7 +153,8 @@ fun DashboardScreen(
                 // Header Row
                 item {
                     DashboardTopHeader(
-                        onOpenManageTaxonomy = onOpenManageTaxonomy,
+                        teacherName = teacherName,
+                        onOpenSettings = { showSettings = true },
                         onOpenBackupRestore = onOpenBackupRestore
                     )
                 }
@@ -339,6 +345,40 @@ fun DashboardScreen(
         )
     }
 
+    if (showSettings) {
+        var name by remember { mutableStateOf(teacherName) }
+        var lock by remember { mutableStateOf(lockEnabled) }
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            title = { Text("الإعدادات") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        singleLine = true,
+                        label = { Text("الاسم اللي يظهر في التطبيق") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { lock = !lock }
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("قفل التطبيق", style = MaterialTheme.typography.titleSmall)
+                            Text("مايتفتحش غير بالبصمة أو رمز قفل الموبايل",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        androidx.compose.material3.Switch(checked = lock, onCheckedChange = { lock = it })
+                    }
+                }
+            },
+            confirmButton = { Button(onClick = { onSaveSettings(name, lock); showSettings = false }) { Text("حفظ") } },
+            dismissButton = { TextButton(onClick = { showSettings = false }) { Text("إلغاء") } }
+        )
+    }
+
     deletingGroup?.let { groupSummary ->
         AlertDialog(
             onDismissRequest = { deletingGroup = null },
@@ -398,7 +438,8 @@ private fun QuickActionTile(
 
 @Composable
 private fun DashboardTopHeader(
-    onOpenManageTaxonomy: () -> Unit,
+    teacherName: String,
+    onOpenSettings: () -> Unit,
     onOpenBackupRestore: () -> Unit
 ) {
     Row(
@@ -413,9 +454,10 @@ private fun DashboardTopHeader(
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                text = stringResource(R.string.app_subtitle),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = teacherName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
             )
         }
 
@@ -426,14 +468,14 @@ private fun DashboardTopHeader(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 IconButton(
-                    onClick = onOpenManageTaxonomy,
+                    onClick = onOpenSettings,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .testTag("manage_taxonomy_button")
+                        .testTag("settings_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.AccountBalance,
-                        contentDescription = stringResource(R.string.cd_manage_centers),
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "الإعدادات",
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }

@@ -42,16 +42,28 @@ data class DayDate(val year: Int, val month: Int, val day: Int) {
         fun fromUtcMillis(millis: Long): DayDate =
             from(Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = millis })
 
+        /** Accepts "yyyy-MM-dd" and session keys like "yyyy-MM-dd#2". */
         fun fromKey(key: String): DayDate? {
-            val p = key.split("-")
+            val p = key.substringBefore('#').split("-")
             if (p.size != 3) return null
             return DayDate(p[0].toIntOrNull() ?: return null, p[1].toIntOrNull() ?: return null, p[2].toIntOrNull() ?: return null)
+        }
+
+        fun sessionKey(d: DayDate, no: Int): String = if (no <= 1) d.toKey() else "${d.toKey()}#$no"
+
+        fun sessionNo(key: String): Int = key.substringAfter('#', "1").toIntOrNull() ?: 1
+
+        /** "29/11" or "29/11 ح2" */
+        fun sessionLabel(key: String): String {
+            val d = fromKey(key)?.shortLabel() ?: key
+            val n = sessionNo(key)
+            return if (n > 1) "$d ح$n" else d
         }
 
         /** First and last key of a month, for "BETWEEN" queries. */
         fun monthRange(m: MonthYear): Pair<String, String> =
             String.format(Locale.US, "%04d-%02d-01", m.year, m.month) to
-                String.format(Locale.US, "%04d-%02d-31", m.year, m.month)
+                String.format(Locale.US, "%04d-%02d-32", m.year, m.month)
 
         /** First day of [m], or today if today is inside [m]. */
         fun defaultFor(m: MonthYear): DayDate {

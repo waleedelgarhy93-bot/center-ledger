@@ -59,6 +59,18 @@ import com.example.ui.viewmodel.PaymentRowUi
 import com.example.ui.viewmodel.PaymentStatusFilter
 import com.example.ui.viewmodel.PaymentsUiState
 import com.example.util.Formatters
+import com.example.data.model.ExpenseEntity
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.ui.text.input.KeyboardType
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,9 +85,15 @@ fun PaymentsScreen(
     onSelectGroup: (Long?) -> Unit,
     onSelectStatus: (PaymentStatusFilter) -> Unit,
     onSetPaid: (Long, Boolean, String) -> Unit,
-    onExport: (Uri, Boolean) -> Unit
+    onExport: (Uri, Boolean) -> Unit,
+    onSearch: (String) -> Unit,
+    onAddExpense: (String, Double, Long?) -> Unit,
+    onDeleteExpense: (ExpenseEntity) -> Unit
 ) {
     var undoRow by remember { mutableStateOf<PaymentRowUi?>(null) }
+    var tab by remember { mutableStateOf(0) }
+    var showAddExpense by remember { mutableStateOf(false) }
+    var deletingExpense by remember { mutableStateOf<ExpenseEntity?>(null) }
     val name = "المدفوعات - ${state.selectedMonth.toArabicDisplay()}"
     val excelLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -95,7 +113,7 @@ fun PaymentsScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع")
                     }
                 },
-                title = { Text("المدفوعات", style = MaterialTheme.typography.titleLarge) },
+                title = { Text("الحسابات والمدفوعات", style = MaterialTheme.typography.titleLarge) },
                 actions = {
                     IconButton(onClick = { excelLauncher.launch("$name.xlsx") }) {
                         Icon(Icons.Default.TableChart, contentDescription = "تصدير Excel", tint = MaterialTheme.colorScheme.primary)
@@ -122,6 +140,12 @@ fun PaymentsScreen(
                     )
                 }
                 item { PaymentsSummary(state) }
+                item {
+                    TabRow(selectedTabIndex = tab) {
+                        Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("الداخل (التحصيل)") })
+                        Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("الطالع (المصروفات)") })
+                    }
+                }
 
                 item { SectionLabel("السنتر") }
                 item {
@@ -132,6 +156,25 @@ fun PaymentsScreen(
                         }
                     }
                 }
+                if (tab == 1) {
+                    item {
+                        Button(onClick = { showAddExpense = true }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("إضافة مصروف")
+                        }
+                    }
+                    if (state.expenses.isEmpty()) {
+                        item {
+                            Text("مافيش مصروفات متسجلة في الشهر ده", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.fillMaxWidth().padding(24.dp))
+                        }
+                    } else {
+                        items(state.expenses, key = { it.id }) { e ->
+                            ExpenseCard(e, state.centers.firstOrNull { it.id == e.centerId }?.name ?: "عام") { deletingExpense = e }
+                        }
+                    }
+                } else {
                 item { SectionLabel("المجموعة") }
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -140,6 +183,17 @@ fun PaymentsScreen(
                             Chip(g.groupName, state.selectedGroupId == g.id) { onSelectGroup(g.id) }
                         }
                     }
+                }
+                item {
+                    OutlinedTextField(
+                        value = state.query,
+                        onValueChange = onSearch,
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        placeholder = { Text("بحث بالاسم أو الرقم") },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -177,8 +231,55 @@ fun PaymentsScreen(
                         }
                     }
                 }
+                }
             }
         }
+    }
+
+    if (showAddExpense) {
+        var title by remember { mutableStateOf("") }
+        var amount by remember { mutableStateOf("") }
+        var centerId by remember { mutableStateOf(state.selectedCenterId) }
+        AlertDialog(
+            onDismissRequest = { showAddExpense = false },
+            title = { Text("مصروف جديد • ${state.selectedMonth.toArabicDisplay()}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(value = title, onValueChange = { title = it }, singleLine = true,
+                        label = { Text("البند (إيجار، طباعة، مساعد…)") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = amount, onValueChange = { v -> amount = v.filter { it.isDigit() || it == '.' } },
+                        singleLine = true, label = { Text("المبلغ (ج.م)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
+                    Text("تبع سنتر:", style = MaterialTheme.typography.labelLarge)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item { Chip("عام", centerId == null) { centerId = null } }
+                        items(state.centers, key = { it.id }) { c -> Chip(c.name, centerId == c.id) { centerId = c.id } }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = title.isNotBlank() && (amount.toDoubleOrNull() ?: 0.0) > 0.0,
+                    onClick = { onAddExpense(title, amount.toDouble(), centerId); showAddExpense = false }
+                ) { Text("حفظ") }
+            },
+            dismissButton = { TextButton(onClick = { showAddExpense = false }) { Text("إلغاء") } }
+        )
+    }
+
+    deletingExpense?.let { e ->
+        AlertDialog(
+            onDismissRequest = { deletingExpense = null },
+            title = { Text("مسح المصروف؟") },
+            text = { Text("${e.title} • ${Formatters.formatEgp(e.amount)}") },
+            confirmButton = {
+                Button(
+                    onClick = { onDeleteExpense(e); deletingExpense = null },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("مسح") }
+            },
+            dismissButton = { TextButton(onClick = { deletingExpense = null }) { Text("إلغاء") } }
+        )
     }
 
     undoRow?.let { r ->
@@ -227,9 +328,14 @@ private fun PaymentsSummary(state: PaymentsUiState) {
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                Metric("المطلوب", Formatters.formatEgp(state.totalExpected), MaterialTheme.colorScheme.onSurface)
-                Metric("المُحصَّل", Formatters.formatEgp(state.totalCollected), LedgerStatusColors.PaidText)
-                Metric("المتبقي", Formatters.formatEgp(remaining), if (remaining > 0) LedgerStatusColors.UnpaidText else LedgerStatusColors.PaidText)
+                Metric("داخل", Formatters.formatEgp(state.totalCollected), LedgerStatusColors.PaidText)
+                Metric("طالع", Formatters.formatEgp(state.totalExpenses), LedgerStatusColors.UnpaidText)
+                Metric("الصافي", Formatters.formatEgp(state.net),
+                    if (state.net >= 0) LedgerStatusColors.PaidText else LedgerStatusColors.UnpaidText)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                Metric("المطلوب تحصيله", Formatters.formatEgp(state.totalExpected), MaterialTheme.colorScheme.onSurface)
+                Metric("لسه متبقي", Formatters.formatEgp(remaining), if (remaining > 0) LedgerStatusColors.UnpaidText else LedgerStatusColors.PaidText)
             }
             LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
             Text(
@@ -280,6 +386,30 @@ private fun PaymentRowCard(number: Int, r: PaymentRowUi, onToggle: () -> Unit) {
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpenseCard(e: ExpenseEntity, centerName: String, onDelete: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(e.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("$centerName • ${Formatters.formatShortDate(e.dateMillis)}", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text("- ${Formatters.formatEgp(e.amount)}", color = LedgerStatusColors.UnpaidText,
+                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Default.Delete, contentDescription = "مسح", tint = MaterialTheme.colorScheme.error)
             }
         }
     }

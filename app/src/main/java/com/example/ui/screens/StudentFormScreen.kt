@@ -613,10 +613,9 @@ private fun SiblingPickerDialog(
         val q = query.trim()
         if (q.isEmpty()) candidates
         else candidates.filter { item ->
-            item.student.fullName.contains(q, ignoreCase = true) ||
-                item.groupName.contains(q, ignoreCase = true) ||
-                item.stageName.contains(q, ignoreCase = true) ||
-                item.centerName.contains(q, ignoreCase = true)
+            com.example.util.ArabicSearch.matches(
+                "${item.student.fullName} ${item.groupName} ${item.stageName} ${item.centerName}", q
+            ) || item.student.parentPhone.contains(q)
         }
     }
 

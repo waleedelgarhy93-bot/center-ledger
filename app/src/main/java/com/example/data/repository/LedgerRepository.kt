@@ -5,6 +5,8 @@ import com.example.data.local.AppDatabase
 import com.example.data.model.AttendanceEntity
 import com.example.data.model.BackupPayload
 import com.example.data.model.CenterEntity
+import com.example.data.model.ClassSessionEntity
+import com.example.data.model.ExpenseEntity
 import com.example.data.model.GradeStageEntity
 import com.example.data.model.MonthlyRecordEntity
 import com.example.data.model.SessionEntry
@@ -423,6 +425,43 @@ class LedgerRepository(
         }
     }
 
+    // --- Saved sessions ---
+    fun observeSessions(groupId: Long): Flow<List<ClassSessionEntity>> = dao.observeSessions(groupId)
+
+    /** Saves the session: students not marked become ABSENT, then the counts are stored. */
+    suspend fun saveSession(groupId: Long, key: String): ClassSessionEntity {
+        return database.withTransaction {
+            val active = dao.getAllStudents().filter { it.groupId == groupId && it.status == StudentStatus.ACTIVE }
+            var present = 0
+            var absent = 0
+            for (st in active) {
+                val a = dao.getAttendance(st.id, key)
+                if (a == null) {
+                    dao.upsertAttendance(AttendanceEntity(studentId = st.id, groupId = groupId, dateKey = key, state = "ABSENT"))
+                    absent++
+                } else if (a.state == "PRESENT") present++ else absent++
+            }
+            val s = ClassSessionEntity(groupId = groupId, sessionKey = key, savedAt = System.currentTimeMillis(),
+                presentCount = present, absentCount = absent)
+            dao.deleteSession(groupId, key)
+            dao.upsertSession(s)
+            s
+        }
+    }
+
+    /** Removes a saved session and its attendance. */
+    suspend fun deleteSession(groupId: Long, key: String) {
+        database.withTransaction {
+            dao.deleteSession(groupId, key)
+            dao.deleteAttendanceForSession(groupId, key)
+        }
+    }
+
+    // --- Expenses ---
+    fun observeExpenses(monthYear: String): Flow<List<ExpenseEntity>> = dao.observeExpenses(monthYear)
+    suspend fun saveExpense(e: ExpenseEntity) = dao.upsertExpense(e)
+    suspend fun deleteExpense(e: ExpenseEntity) = dao.deleteExpense(e)
+
     /** Marks every active student of the group who is not marked yet as PRESENT. */
     suspend fun markAllPresent(groupId: Long, dateKey: String): Int {
         return database.withTransaction {
@@ -472,14 +511,16 @@ class LedgerRepository(
     // --- Backup & Restore (Local JSON) ---
     suspend fun exportBackupJson(): String {
         val payload = BackupPayload(
-            version = 2,
+            version = 3,
             exportedAtMillis = System.currentTimeMillis(),
             centers = dao.getAllCenters(),
             gradeStages = dao.getAllGradeStages(),
             studyGroups = dao.getAllStudyGroups(),
             students = dao.getAllStudents(),
             monthlyRecords = dao.getAllMonthlyRecords(),
-            attendance = dao.getAllAttendance()
+            attendance = dao.getAllAttendance(),
+            sessions = dao.getAllSessions(),
+            expenses = dao.getAllExpenses()
         )
         return backupAdapter.toJson(payload)
     }
@@ -492,6 +533,8 @@ class LedgerRepository(
         database.withTransaction {
             // Clear in reverse FK order
             dao.clearAttendance()
+            dao.clearSessions()
+            dao.clearExpenses()
             dao.clearMonthlyRecords()
             dao.clearStudents()
             dao.clearStudyGroups()
@@ -505,6 +548,8 @@ class LedgerRepository(
             dao.insertStudents(payload.students)
             dao.insertMonthlyRecordsReplace(payload.monthlyRecords)
             dao.insertAttendanceList(payload.attendance)
+            dao.insertSessions(payload.sessions)
+            dao.insertExpenses(payload.expenses)
         }
     }
 

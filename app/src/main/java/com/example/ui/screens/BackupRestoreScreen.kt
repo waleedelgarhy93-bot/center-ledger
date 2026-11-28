@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
@@ -68,7 +69,8 @@ fun BackupRestoreScreen(
     onExportUri: (Uri) -> Unit,
     onInspectImportUri: (Uri) -> Unit,
     onConfirmRestore: () -> Unit,
-    onDismissRestore: () -> Unit
+    onDismissRestore: () -> Unit,
+    onShareToDrive: () -> Unit
 ) {
     val createDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -158,12 +160,12 @@ fun BackupRestoreScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "تطبيق محلي 100% بدون إنترنت",
+                                text = "بياناتك على موبايلك",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
-                                text = "جميع بيانات طلابك ومصروفاتهم محفوظة على جهازك فقط. احتفظ بنسخة احتياطية بصيغة JSON دورياً.",
+                                text = "البيانات محفوظة على الموبايل بس. ارفع نسخة على Google Drive كل أسبوع علشان ماتضيعش.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                             )
@@ -194,6 +196,35 @@ fun BackupRestoreScreen(
                             StatTile("المراحل", "${dashboardState.stages.size}", Modifier.weight(1f))
                             StatTile("المجموعات", "${dashboardState.allGroups.size}", Modifier.weight(1f))
                             StatTile("الطلاب", "${dashboardState.allStudentsWithContext.size}", Modifier.weight(1f))
+                        }
+                    }
+                }
+
+                // Google Drive Card
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(text = "نسخة على Google Drive", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "دوس الزرار واختار Drive من القايمة، وبعدين \"حفظ\". لو الموبايل ضاع أو اتفرمت، نزّل الملف من الدرايف واعمل \"استعادة\" من تحت.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onShareToDrive,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().height(52.dp)
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("رفع نسخة على Google Drive")
                         }
                     }
                 }

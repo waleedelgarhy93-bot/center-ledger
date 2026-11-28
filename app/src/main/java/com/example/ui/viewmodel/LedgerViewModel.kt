@@ -9,6 +9,13 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
 import com.example.data.model.AttendanceEntity
 import com.example.data.model.BackupPayload
+import com.example.data.model.ClassSessionEntity
+import com.example.data.model.ExpenseEntity
+import com.example.util.AppPrefs
+import com.example.util.ArabicSearch
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.flow.flowOf
+import java.io.File
 import com.example.data.model.CenterEntity
 import com.example.data.model.GradeStageEntity
 import com.example.data.model.MonthlyRecordEntity
@@ -141,6 +148,16 @@ data class GroupDetailUiState(
     val selectedDate: DayDate = DayDate.today(),
     val dayPresent: Int = 0,
     val dayAbsent: Int = 0,
+    /** Session number on the selected day (1, 2, ...). */
+    val sessionNo: Int = 1,
+    val sessionKey: String = "",
+    /** Numbers of the sessions already saved on the selected day. */
+    val savedSessionNos: List<Int> = emptyList(),
+    val isSaved: Boolean = false,
+    /** Saved and not opened for editing: buttons are disabled. */
+    val isLocked: Boolean = false,
+    /** Saved sessions of this group in the selected month (newest first). */
+    val monthSessions: List<ClassSessionEntity> = emptyList(),
     /** All active students (ignores search and filter), for export. */
     val exportRows: List<StudentAttendanceRowUi> = emptyList(),
     val searchQuery: String = "",
@@ -174,10 +191,25 @@ data class PaymentsUiState(
     val totalExpected: Double = 0.0,
     val totalCollected: Double = 0.0,
     val paidCount: Int = 0,
-    val unpaidCount: Int = 0
+    val unpaidCount: Int = 0,
+    val query: String = "",
+    /** Money going out this month (filtered by the selected center). */
+    val expenses: List<ExpenseEntity> = emptyList(),
+    val totalExpenses: Double = 0.0
+) {
+    val net: Double get() = totalCollected - totalExpenses
+}
+
+private class AttendanceContext(
+    val month: MonthYear,
+    val date: DayDate,
+    val entries: List<AttendanceEntity>,
+    val requestedSessionNo: Int?,
+    val sessions: List<ClassSessionEntity>,
+    val unlockedKey: String?
 )
 
-private class AttendanceContext(val month: MonthYear, val date: DayDate, val entries: List<AttendanceEntity>)
+private class PayFilters(val centerId: Long?, val groupId: Long?, val status: PaymentStatusFilter, val query: String)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LedgerViewModel(application: Application) : AndroidViewModel(application) {
@@ -203,6 +235,17 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     private val _payCenterId = MutableStateFlow<Long?>(null)
     private val _payGroupId = MutableStateFlow<Long?>(null)
     private val _payStatus = MutableStateFlow(PaymentStatusFilter.ALL)
+    private val _paySearch = MutableStateFlow("")
+
+    /** null = choose automatically (today: the next new session, other days: session 1). */
+    private val _sessionNo = MutableStateFlow<Int?>(null)
+    private val _unlockedKey = MutableStateFlow<String?>(null)
+
+    private val prefs = AppPrefs(application)
+    private val _teacherName = MutableStateFlow(prefs.teacherName)
+    val teacherName: StateFlow<String> = _teacherName.asStateFlow()
+    private val _lockEnabled = MutableStateFlow(prefs.lockEnabled)
+    val lockEnabled: StateFlow<Boolean> = _lockEnabled.asStateFlow()
 
     private val _pendingImport = MutableStateFlow<List<ImportedStudent>?>(null)
     val pendingImport: StateFlow<List<ImportedStudent>?> = _pendingImport.asStateFlow()
@@ -221,8 +264,22 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         repository.observeAttendanceBetween(from, to)
     }
 
-    private val attendanceContextFlow = combine(_selectedMonth, _selectedDate, monthAttendanceFlow) { m, d, list ->
-        AttendanceContext(m, d, list)
+    private val groupSessionsFlow = _activeGroupId.flatMapLatest { id ->
+        if (id == null) flowOf(emptyList()) else repository.observeSessions(id)
+    }
+
+    private val sessionsAndUnlockFlow = combine(groupSessionsFlow, _unlockedKey) { s, u -> s to u }
+
+    private val attendanceContextFlow = combine(
+        _selectedMonth, _selectedDate, monthAttendanceFlow, _sessionNo, sessionsAndUnlockFlow
+    ) { m, d, list, no, su ->
+        AttendanceContext(m, d, list, no, su.first, su.second)
+    }
+
+    private val monthExpensesFlow = _selectedMonth.flatMapLatest { repository.observeExpenses(it.toStorageKey()) }
+
+    private val payFiltersFlow = combine(_payCenterId, _payGroupId, _payStatus, _paySearch) { c, g, s, q ->
+        PayFilters(c, g, s, q)
     }
 
     init {
@@ -376,7 +433,12 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         _groupStudentFilter
     ) { snapshot, att, groupId, query, filter ->
         val month = att.month
-        val dayKey = att.date.toKey()
+        val savedForDay = att.sessions.filter { DayDate.fromKey(it.sessionKey) == att.date }
+            .map { DayDate.sessionNo(it.sessionKey) }.sorted()
+        val sessionNo = att.requestedSessionNo
+            ?: if (att.date == DayDate.today()) (savedForDay.maxOrNull() ?: 0) + 1 else 1
+        val dayKey = DayDate.sessionKey(att.date, sessionNo)
+        val isSaved = sessionNo in savedForDay
         val group = snapshot.groups.firstOrNull { it.id == groupId }
             ?: return@combine GroupDetailUiState(selectedMonth = month, selectedDate = att.date)
         val attendanceByStudent = att.entries.groupBy { it.studentId }
@@ -462,7 +524,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             tabFiltered
         } else {
             tabFiltered.filter { row ->
-                row.student.fullName.contains(normalizedQuery, ignoreCase = true) ||
+                ArabicSearch.matches(row.student.fullName, normalizedQuery) ||
                     row.student.studentPhone.contains(normalizedQuery) ||
                     row.student.parentPhone.contains(normalizedQuery)
             }
@@ -476,6 +538,12 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             selectedDate = att.date,
             dayPresent = activeRows.count { it.dayState == "PRESENT" },
             dayAbsent = activeRows.count { it.dayState == "ABSENT" },
+            sessionNo = sessionNo,
+            sessionKey = dayKey,
+            savedSessionNos = savedForDay,
+            isSaved = isSaved,
+            isLocked = isSaved && att.unlockedKey != dayKey,
+            monthSessions = att.sessions.filter { DayDate.fromKey(it.sessionKey)?.monthYear() == month },
             exportRows = activeRows,
             searchQuery = query,
             selectedFilter = filter,
@@ -506,10 +574,12 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     val paymentsState: StateFlow<PaymentsUiState> = combine(
         coreSnapshotFlow,
         _selectedMonth,
-        _payCenterId,
-        _payGroupId,
-        _payStatus
-    ) { snapshot, month, centerId, groupId, status ->
+        payFiltersFlow,
+        monthExpensesFlow
+    ) { snapshot, month, f, expensesAll ->
+        val centerId = f.centerId
+        val groupId = f.groupId
+        val status = f.status
         val centersById = snapshot.centers.associateBy { it.id }
         val centerGroups = snapshot.groups.filter { centerId == null || it.centerId == centerId }
         val effectiveGroupId = groupId?.takeIf { id -> centerGroups.any { it.id == id } }
@@ -534,11 +604,16 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             .sortedWith(compareBy<PaymentRowUi, String>(collator) { it.centerName }
                 .thenBy(collator) { it.groupName }
                 .thenBy(collator) { it.student.fullName })
+        val q = f.query.trim()
         val shown = when (status) {
             PaymentStatusFilter.ALL -> all
             PaymentStatusFilter.PAID -> all.filter { it.isPaid }
             PaymentStatusFilter.UNPAID -> all.filter { !it.isPaid }
+        }.filter { r ->
+            q.isEmpty() || ArabicSearch.matches(r.student.fullName, q) ||
+                r.student.parentPhone.contains(q) || r.student.studentPhone.contains(q)
         }
+        val expenses = if (centerId == null) expensesAll else expensesAll.filter { it.centerId == centerId }
         PaymentsUiState(
             selectedMonth = month,
             centers = snapshot.centers,
@@ -550,7 +625,10 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             totalExpected = all.sumOf { it.expected },
             totalCollected = all.sumOf { it.paid },
             paidCount = all.count { it.isPaid },
-            unpaidCount = all.count { !it.isPaid }
+            unpaidCount = all.count { !it.isPaid },
+            query = f.query,
+            expenses = expenses,
+            totalExpenses = expenses.sumOf { it.amount }
         )
     }.stateIn(
         scope = viewModelScope,
@@ -572,6 +650,8 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- Day (attendance) ---
     fun selectDate(date: DayDate) {
+        _sessionNo.value = null
+        _unlockedKey.value = null
         _selectedDate.value = date
         if (_selectedMonth.value != date.monthYear()) _selectedMonth.value = date.monthYear()
     }
@@ -582,13 +662,120 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
 
     /** state = "PRESENT" or "ABSENT"; pressing the same one again clears it. */
     fun markAttendance(studentId: Long, state: String) {
-        val key = _selectedDate.value.toKey()
+        val s = groupDetailState.value
+        if (s.isLocked) {
+            _snackbarMessages.tryEmit("الحصة دي محفوظة. دوس \"تعديل\" لو عايز تغيّر فيها")
+            return
+        }
+        val key = s.sessionKey.ifEmpty { _selectedDate.value.toKey() }
         viewModelScope.launch { repository.toggleAttendance(studentId, key, state) }
     }
 
+    // --- Saved sessions ---
+    /** Saves the session (unmarked = absent) and opens a fresh one. */
+    fun saveSession() {
+        val s = groupDetailState.value
+        val groupId = s.group?.id ?: return
+        val key = s.sessionKey
+        if (key.isEmpty()) return
+        viewModelScope.launch {
+            val saved = repository.saveSession(groupId, key)
+            _unlockedKey.value = null
+            _sessionNo.value = s.sessionNo + 1
+            _snackbarMessages.tryEmit(
+                "اتحفظت الحصة ${s.sessionNo}: حضر ${saved.presentCount} • غاب ${saved.absentCount}. الحصة الجديدة فاضية"
+            )
+        }
+    }
+
+    fun selectSession(no: Int) {
+        _unlockedKey.value = null
+        _sessionNo.value = no
+    }
+
+    fun newSession() = selectSession((groupDetailState.value.savedSessionNos.maxOrNull() ?: 0) + 1)
+
+    fun unlockSession() {
+        _unlockedKey.value = groupDetailState.value.sessionKey
+    }
+
+    /** Opens a saved session from the history list. */
+    fun openSession(key: String) {
+        val d = DayDate.fromKey(key) ?: return
+        selectDate(d)
+        _sessionNo.value = DayDate.sessionNo(key)
+    }
+
+    fun deleteSession(key: String) {
+        val groupId = groupDetailState.value.group?.id ?: return
+        viewModelScope.launch {
+            repository.deleteSession(groupId, key)
+            _snackbarMessages.tryEmit("اتمسحت الحصة ${DayDate.sessionLabel(key)}")
+        }
+    }
+
+    // --- Expenses ---
+    fun addExpense(title: String, amount: Double, centerId: Long?) {
+        if (title.isBlank() || amount <= 0.0) return
+        val month = _selectedMonth.value
+        val now = DayDate.today()
+        val millis = if (now.monthYear() == month) System.currentTimeMillis()
+            else java.util.Calendar.getInstance().apply { clear(); set(month.year, month.month - 1, 1, 12, 0) }.timeInMillis
+        viewModelScope.launch {
+            repository.saveExpense(ExpenseEntity(monthYear = month.toStorageKey(), dateMillis = millis,
+                title = title.trim(), amount = amount, centerId = centerId))
+            _snackbarMessages.tryEmit("اتسجل المصروف")
+        }
+    }
+
+    fun deleteExpense(e: ExpenseEntity) {
+        viewModelScope.launch {
+            repository.deleteExpense(e)
+            _snackbarMessages.tryEmit("اتمسح المصروف")
+        }
+    }
+
+    fun updatePaymentsSearch(q: String) {
+        _paySearch.value = q
+    }
+
+    // --- Settings ---
+    fun setTeacherName(name: String) {
+        val v = name.trim().ifEmpty { AppPrefs.DEFAULT_TEACHER }
+        prefs.teacherName = v
+        _teacherName.value = v
+    }
+
+    fun setLockEnabled(on: Boolean) {
+        prefs.lockEnabled = on
+        _lockEnabled.value = on
+    }
+
+    // --- Google Drive backup (share sheet) ---
+    fun prepareBackupShare(onReady: (Uri) -> Unit) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val app = getApplication<Application>()
+                    val dir = File(app.cacheDir, "shared").apply { mkdirs() }
+                    dir.listFiles()?.filter { it.name.startsWith("backup") }?.forEach { it.delete() }
+                    val file = File(dir, "backup-center-${DayDate.today().toKey()}.json")
+                    file.writeText(repository.exportBackupJson(), Charsets.UTF_8)
+                    FileProvider.getUriForFile(app, "${app.packageName}.files", file)
+                }
+            }
+            result.onSuccess(onReady).onFailure { _snackbarMessages.tryEmit("تعذّر تجهيز النسخة الاحتياطية") }
+        }
+    }
+
     fun markAllPresent() {
+        val s = groupDetailState.value
         val groupId = _activeGroupId.value ?: return
-        val key = _selectedDate.value.toKey()
+        if (s.isLocked) {
+            _snackbarMessages.tryEmit("الحصة دي محفوظة. دوس \"تعديل\" الأول")
+            return
+        }
+        val key = s.sessionKey.ifEmpty { _selectedDate.value.toKey() }
         viewModelScope.launch {
             val n = repository.markAllPresent(groupId, key)
             _snackbarMessages.tryEmit(if (n == 0) "كل الطلاب متسجلين بالفعل" else "تم تحضير $n طالب")
@@ -665,7 +852,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         var dates = rows.flatMap { it.monthMarks.keys }.toSortedSet().toList()
         if (pdf && dates.size > 16) dates = emptyList() // too many to fit on paper; counts are still shown
         val headers = listOf("م", "الاسم", "ولي الأمر", "الدفع", "المبلغ", "حضور", "غياب") +
-            dates.map { DayDate.fromKey(it)?.shortLabel() ?: it }
+            dates.map { DayDate.sessionLabel(it) }
         val weights = listOf(0.6f, 3.4f, 1.8f, 1.1f, 1.1f, 0.8f, 0.8f) + dates.map { 0.7f }
         val body = rows.mapIndexed { i, r ->
             listOf<Any>(
@@ -682,7 +869,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
         val table = ExportTable(
             title = "${group.groupName} — ${s.centerName} • ${s.stageName}",
-            subtitle = "${s.selectedMonth.toArabicDisplay()} • عدد الطلاب ${rows.size} • المواعيد: ${group.scheduleDaysAndTime}",
+            subtitle = "${_teacherName.value} • ${s.selectedMonth.toArabicDisplay()} • عدد الطلاب ${rows.size} • المواعيد: ${group.scheduleDaysAndTime}",
             headers = headers,
             rows = body,
             weights = weights,
@@ -705,7 +892,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
         val table = ExportTable(
             title = "المدفوعات — ${s.selectedMonth.toArabicDisplay()}",
-            subtitle = scope + statusLabel,
+            subtitle = "${_teacherName.value} • " + scope + statusLabel,
             headers = listOf("م", "الاسم", "السنتر", "المجموعة", "المطلوب", "المدفوع", "الحالة", "تاريخ الدفع"),
             rows = s.rows.mapIndexed { i, r ->
                 listOf<Any>(
@@ -716,7 +903,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             },
             weights = listOf(0.6f, 3.2f, 1.8f, 2f, 1.1f, 1.1f, 1f, 1.4f),
             footer = "المُحصَّل ${Formatters.formatEgp(s.totalCollected)} من ${Formatters.formatEgp(s.totalExpected)} • " +
-                "دفع ${s.paidCount} • لم يدفع ${s.unpaidCount}"
+                "دفع ${s.paidCount} • لم يدفع ${s.unpaidCount} • المصروفات ${Formatters.formatEgp(s.totalExpenses)} • الصافي ${Formatters.formatEgp(s.net)}"
         )
         writeTable(uri, table, pdf)
     }

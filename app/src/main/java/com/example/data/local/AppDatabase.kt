@@ -9,6 +9,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.room.migration.Migration
 import com.example.data.model.AttendanceEntity
 import com.example.data.model.CenterEntity
+import com.example.data.model.ClassSessionEntity
+import com.example.data.model.ExpenseEntity
 import com.example.data.model.GradeStageEntity
 import com.example.data.model.MonthlyRecordEntity
 import com.example.data.model.StudentEntity
@@ -21,9 +23,11 @@ import com.example.data.model.StudyGroupEntity
         StudyGroupEntity::class,
         StudentEntity::class,
         MonthlyRecordEntity::class,
-        AttendanceEntity::class
+        AttendanceEntity::class,
+        ClassSessionEntity::class,
+        ExpenseEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -55,8 +59,27 @@ abstract class AppDatabase : RoomDatabase() {
                         prepopulateDefaults(db)
                     }
                 })
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
+        }
+
+        /** v3: saved sessions and expenses (old data is kept as is). */
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `class_sessions` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`groupId` INTEGER NOT NULL, `sessionKey` TEXT NOT NULL, `savedAt` INTEGER NOT NULL, " +
+                        "`presentCount` INTEGER NOT NULL, `absentCount` INTEGER NOT NULL, " +
+                        "FOREIGN KEY(`groupId`) REFERENCES `study_groups`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_class_sessions_groupId_sessionKey` ON `class_sessions` (`groupId`, `sessionKey`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `expenses` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`monthYear` TEXT NOT NULL, `dateMillis` INTEGER NOT NULL, `title` TEXT NOT NULL, " +
+                        "`amount` REAL NOT NULL, `centerId` INTEGER)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_expenses_monthYear` ON `expenses` (`monthYear`)")
+            }
         }
 
         /** v2: daily attendance table (old data is kept as is). */

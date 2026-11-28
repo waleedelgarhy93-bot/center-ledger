@@ -17,6 +17,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.rememberDatePickerState
 import com.example.data.repository.ImportedStudent
 import com.example.util.DayDate
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -85,6 +89,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -141,8 +146,17 @@ fun GroupDetailScreen(
     onConfirmImport: () -> Unit,
     onDismissImport: () -> Unit,
     onExport: (Uri, Boolean) -> Unit,
+    onSaveSession: () -> Unit,
+    onSelectSession: (Int) -> Unit,
+    onNewSession: () -> Unit,
+    onUnlockSession: () -> Unit,
+    onOpenSession: (String) -> Unit,
+    onDeleteSession: (String) -> Unit,
     onVoiceUnavailable: () -> Unit
 ) {
+    var confirmSave by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    var deletingSessionKey by remember { mutableStateOf<String?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var confirmDeleteGroup by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
@@ -229,6 +243,11 @@ fun GroupDetailScreen(
                                     leadingIcon = { Icon(Icons.Default.DoneAll, contentDescription = null) },
                                     onClick = { showMenu = false; onMarkAllPresent() }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("سجل الحصص (${state.monthSessions.size})") },
+                                    leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
+                                    onClick = { showMenu = false; showHistory = true }
+                                )
                                 HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("استيراد أسماء من Excel") },
@@ -310,6 +329,17 @@ fun GroupDetailScreen(
                         onNext = { onShiftDay(1) },
                         onOpenPicker = { showDatePicker = true },
                         onToday = onToday
+                    )
+                }
+
+                // Sessions of the day + save button
+                item {
+                    SessionControls(
+                        state = state,
+                        onSelectSession = onSelectSession,
+                        onNewSession = onNewSession,
+                        onSave = { confirmSave = true },
+                        onUnlock = onUnlockSession
                     )
                 }
 
@@ -423,6 +453,7 @@ fun GroupDetailScreen(
                                     onSetSingleStudentPaid(row.student.id, true, row.student.fullName)
                                 }
                             },
+                            attendanceEnabled = !state.isLocked,
                             onPresent = { onMarkAttendance(row.student.id, "PRESENT") },
                             onAbsent = { onMarkAttendance(row.student.id, "ABSENT") },
                             onEdit = { onEditStudent(row.student.id) },
@@ -509,6 +540,77 @@ fun GroupDetailScreen(
                     Text("إلغاء")
                 }
             }
+        )
+    }
+
+    if (confirmSave) {
+        val unmarked = (state.filterCounts.activeAll - state.dayPresent - state.dayAbsent).coerceAtLeast(0)
+        AlertDialog(
+            onDismissRequest = { confirmSave = false },
+            title = { Text("حفظ الحصة ${state.sessionNo}؟") },
+            text = {
+                Text(
+                    "حضر ${state.dayPresent} • غاب ${state.dayAbsent}" +
+                        (if (unmarked > 0) "\n$unmarked طالب مش متسجلين هيتحسبوا غياب." else "") +
+                        "\nبعد الحفظ الحصة دي بتتقفل، وبتبدأ حصة جديدة فاضية."
+                )
+            },
+            confirmButton = { Button(onClick = { confirmSave = false; onSaveSession() }) { Text("حفظ") } },
+            dismissButton = { TextButton(onClick = { confirmSave = false }) { Text("إلغاء") } }
+        )
+    }
+
+    if (showHistory) {
+        AlertDialog(
+            onDismissRequest = { showHistory = false },
+            title = { Text("سجل الحصص • ${state.selectedMonth.toArabicDisplay()}") },
+            text = {
+                if (state.monthSessions.isEmpty()) {
+                    Text("مافيش حصص محفوظة في الشهر ده لسه.")
+                } else {
+                    LazyColumn(modifier = Modifier.height(380.dp)) {
+                        items(state.monthSessions, key = { it.sessionKey }) { ses ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showHistory = false; onOpenSession(ses.sessionKey) }
+                                    .padding(vertical = 8.dp)
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    val d = DayDate.fromKey(ses.sessionKey)
+                                    val n = DayDate.sessionNo(ses.sessionKey)
+                                    Text("${d?.toArabicDisplay() ?: ses.sessionKey}" + if (n > 1) " • حصة $n" else "",
+                                        style = MaterialTheme.typography.titleSmall)
+                                    Text("حضر ${ses.presentCount} • غاب ${ses.absentCount}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                IconButton(onClick = { deletingSessionKey = ses.sessionKey }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "مسح", tint = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showHistory = false }) { Text("قفل") } }
+        )
+    }
+
+    deletingSessionKey?.let { key ->
+        AlertDialog(
+            onDismissRequest = { deletingSessionKey = null },
+            title = { Text("مسح الحصة ${DayDate.sessionLabel(key)}؟") },
+            text = { Text("هيتمسح الحضور والغياب بتاع الحصة دي نهائياً.") },
+            confirmButton = {
+                Button(
+                    onClick = { onDeleteSession(key); deletingSessionKey = null },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("مسح") }
+            },
+            dismissButton = { TextButton(onClick = { deletingSessionKey = null }) { Text("إلغاء") } }
         )
     }
 
@@ -649,6 +751,7 @@ private fun StudentAttendanceCard(
     number: Int,
     row: StudentAttendanceRowUi,
     onPaymentClick: () -> Unit,
+    attendanceEnabled: Boolean,
     onPresent: () -> Unit,
     onAbsent: () -> Unit,
     onEdit: () -> Unit,
@@ -858,6 +961,7 @@ private fun StudentAttendanceCard(
                         label = "حضر",
                         icon = Icons.Default.Check,
                         selected = row.dayState == "PRESENT",
+                        enabled = attendanceEnabled,
                         tint = LedgerStatusColors.PresentFill,
                         onClick = onPresent,
                         modifier = Modifier.weight(1f).testTag("present_${row.student.id}")
@@ -866,6 +970,7 @@ private fun StudentAttendanceCard(
                         label = "غاب",
                         icon = Icons.Default.Close,
                         selected = row.dayState == "ABSENT",
+                        enabled = attendanceEnabled,
                         tint = LedgerStatusColors.AbsentFill,
                         onClick = onAbsent,
                         modifier = Modifier.weight(1f).testTag("absent_${row.student.id}")
@@ -897,7 +1002,8 @@ private fun ActionToggleButton(
     selected: Boolean,
     tint: Color,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     val bg by animateColorAsState(if (selected) tint else tint.copy(alpha = 0.08f), spring(), label = "btn_bg")
     val fg by animateColorAsState(if (selected) Color.White else tint, spring(), label = "btn_fg")
@@ -905,7 +1011,8 @@ private fun ActionToggleButton(
         modifier = modifier
             .height(46.dp)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .then(if (enabled) Modifier else Modifier.alpha(0.55f)),
         shape = RoundedCornerShape(12.dp),
         color = bg,
         border = BorderStroke(1.dp, tint.copy(alpha = if (selected) 1f else 0.45f))
@@ -918,6 +1025,72 @@ private fun ActionToggleButton(
             Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(4.dp))
             Text(label, color = fg, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun SessionControls(
+    state: GroupDetailUiState,
+    onSelectSession: (Int) -> Unit,
+    onNewSession: () -> Unit,
+    onSave: () -> Unit,
+    onUnlock: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val nos = (state.savedSessionNos + state.sessionNo).distinct().sorted()
+        if (nos.size > 1 || state.isSaved) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(nos) { n ->
+                    val saved = n in state.savedSessionNos
+                    FilterChip(
+                        selected = n == state.sessionNo,
+                        onClick = { onSelectSession(n) },
+                        label = { Text(if (saved) "حصة $n ✓" else "حصة $n") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    )
+                }
+                if (state.savedSessionNos.contains(nos.last())) {
+                    item {
+                        FilterChip(
+                            selected = false,
+                            onClick = onNewSession,
+                            label = { Text("حصة جديدة") },
+                            leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        )
+                    }
+                }
+            }
+        }
+        when {
+            state.isLocked -> Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = LedgerStatusColors.PaidContainer,
+                border = BorderStroke(1.dp, LedgerStatusColors.PaidBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(Modifier.padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Lock, contentDescription = null, tint = LedgerStatusColors.PaidText, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("الحصة ${state.sessionNo} محفوظة", color = LedgerStatusColors.PaidText,
+                        style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onUnlock) { Text("تعديل") }
+                }
+            }
+            else -> Button(
+                onClick = onSave,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = LedgerStatusColors.PaidText),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Icon(Icons.Default.Save, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (state.isSaved) "حفظ التعديل" else "حفظ الحصة ${state.sessionNo} وابدأ حصة جديدة",
+                    fontWeight = FontWeight.Bold)
+            }
         }
     }
 }

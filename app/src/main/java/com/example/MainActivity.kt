@@ -1,7 +1,38 @@
 package com.example
 
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.app.KeyguardManager
+import android.os.SystemClock
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import com.example.util.AppPrefs
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.SnackbarHostState
@@ -41,20 +72,104 @@ private object Routes {
         else "student_form/$groupId?studentId=-1"
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
+
+    private var unlocked by mutableStateOf(false)
+    private var lockRequired by mutableStateOf(true)
+    private var deviceHasNoLock by mutableStateOf(false)
+    private var backgroundAt = 0L
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        unlocked = savedInstanceState?.getBoolean(KEY_UNLOCKED) ?: false
+        lockRequired = AppPrefs(this).lockEnabled
         setContent {
             CenterLedgerTheme {
-                CenterLedgerApp()
+                if (!lockRequired || unlocked) {
+                    CenterLedgerApp(onLockSettingChanged = { lockRequired = it; if (!it) unlocked = true })
+                } else {
+                    LockScreen(noDeviceLock = deviceHasNoLock, onUnlock = ::authenticate, onOpenAnyway = { unlocked = true })
+                }
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_UNLOCKED, unlocked)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) backgroundAt = SystemClock.elapsedRealtime()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        lockRequired = AppPrefs(this).lockEnabled
+        // Lock again after a minute in the background
+        if (backgroundAt > 0 && SystemClock.elapsedRealtime() - backgroundAt > 60_000) unlocked = false
+        backgroundAt = 0
+    }
+
+    private fun authenticate() {
+        val keyguard = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
+        if (!keyguard.isDeviceSecure) {
+            deviceHasNoLock = true
+            return
+        }
+        deviceHasNoLock = false
+        val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                unlocked = true
+            }
+        })
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(getString(R.string.app_name))
+            .setSubtitle("افتح بالبصمة أو رمز قفل الموبايل")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+            .build()
+        prompt.authenticate(info)
+    }
+
+    private companion object {
+        const val KEY_UNLOCKED = "unlocked"
+    }
+}
+
+@Composable
+private fun LockScreen(noDeviceLock: Boolean, onUnlock: () -> Unit, onOpenAnyway: () -> Unit) {
+    LaunchedEffect(Unit) { onUnlock() }
+    Box(
+        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(32.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(64.dp))
+            Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text(AppPrefs(LocalContext.current).teacherName, style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary)
+            if (noDeviceLock) {
+                Text(
+                    "الموبايل مالوش بصمة ولا رمز قفل، فالتطبيق مش هيقدر يتقفل.\nاعمل قفل للموبايل من إعدادات الموبايل ← الأمان.",
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.error
+                )
+                OutlinedButton(onClick = onOpenAnyway) { Text("افتح دلوقتي") }
+            } else {
+                Button(onClick = onUnlock, modifier = Modifier.height(52.dp)) {
+                    Icon(Icons.Default.Fingerprint, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("افتح التطبيق")
+                }
             }
         }
     }
 }
 
 @Composable
-private fun CenterLedgerApp() {
+private fun CenterLedgerApp(onLockSettingChanged: (Boolean) -> Unit) {
     val context = LocalContext.current
     val viewModel: LedgerViewModel = viewModel(
         factory = LedgerViewModel.Factory(context.applicationContext as android.app.Application)
@@ -67,6 +182,8 @@ private fun CenterLedgerApp() {
     val groupDetailState by viewModel.groupDetailState.collectAsStateWithLifecycle()
     val pendingRestore by viewModel.pendingRestorePayload.collectAsStateWithLifecycle()
     val pendingImport by viewModel.pendingImport.collectAsStateWithLifecycle()
+    val teacherName by viewModel.teacherName.collectAsStateWithLifecycle()
+    val lockEnabled by viewModel.lockEnabled.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.snackbarMessages.collect { message ->
@@ -96,7 +213,14 @@ private fun CenterLedgerApp() {
                 onDeleteGroup = viewModel::deleteStudyGroup,
                 onOpenManageTaxonomy = { navController.navigate(Routes.MANAGE_TAXONOMY) },
                 onOpenBackupRestore = { navController.navigate(Routes.BACKUP_RESTORE) },
-                onOpenPayments = { navController.navigate(Routes.PAYMENTS) }
+                onOpenPayments = { navController.navigate(Routes.PAYMENTS) },
+                teacherName = teacherName,
+                lockEnabled = lockEnabled,
+                onSaveSettings = { name, lock ->
+                    viewModel.setTeacherName(name)
+                    viewModel.setLockEnabled(lock)
+                    onLockSettingChanged(lock)
+                }
             )
         }
 
@@ -113,7 +237,10 @@ private fun CenterLedgerApp() {
                 onSelectGroup = viewModel::selectPaymentsGroup,
                 onSelectStatus = viewModel::selectPaymentsStatus,
                 onSetPaid = viewModel::setSingleStudentPaid,
-                onExport = viewModel::exportPayments
+                onExport = viewModel::exportPayments,
+                onSearch = viewModel::updatePaymentsSearch,
+                onAddExpense = viewModel::addExpense,
+                onDeleteExpense = viewModel::deleteExpense
             )
         }
 
@@ -159,6 +286,12 @@ private fun CenterLedgerApp() {
                 onConfirmImport = viewModel::confirmImport,
                 onDismissImport = viewModel::dismissImport,
                 onExport = viewModel::exportGroup,
+                onSaveSession = viewModel::saveSession,
+                onSelectSession = viewModel::selectSession,
+                onNewSession = viewModel::newSession,
+                onUnlockSession = viewModel::unlockSession,
+                onOpenSession = viewModel::openSession,
+                onDeleteSession = viewModel::deleteSession,
                 onVoiceUnavailable = { viewModel.emitMessage(voiceUnavailableText) }
             )
         }
@@ -229,7 +362,18 @@ private fun CenterLedgerApp() {
                 onExportUri = viewModel::exportBackupToUri,
                 onInspectImportUri = viewModel::inspectBackupFromUri,
                 onConfirmRestore = viewModel::confirmRestoreBackup,
-                onDismissRestore = viewModel::dismissPendingRestore
+                onDismissRestore = viewModel::dismissPendingRestore,
+                onShareToDrive = {
+                    viewModel.prepareBackupShare { uri ->
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "application/json"
+                            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                            putExtra(android.content.Intent.EXTRA_SUBJECT, uri.lastPathSegment)
+                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(android.content.Intent.createChooser(send, "ارفع النسخة على Google Drive"))
+                    }
+                }
             )
         }
     }
