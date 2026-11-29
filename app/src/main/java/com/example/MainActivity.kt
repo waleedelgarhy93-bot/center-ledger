@@ -33,6 +33,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.example.util.AppPrefs
+import com.example.util.License
+import com.example.util.LicenseState
+import com.example.ui.screens.ActivationScreen
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.SnackbarHostState
@@ -65,6 +68,7 @@ private object Routes {
     const val MANAGE_TAXONOMY = "manage_taxonomy"
     const val BACKUP_RESTORE = "backup_restore"
     const val PAYMENTS = "payments"
+    const val ACTIVATION = "activation"
 
     fun groupDetail(groupId: Long) = "group/$groupId"
     fun studentForm(groupId: Long, studentId: Long? = null): String =
@@ -78,16 +82,26 @@ class MainActivity : FragmentActivity() {
     private var lockRequired by mutableStateOf(true)
     private var deviceHasNoLock by mutableStateOf(false)
     private var backgroundAt = 0L
+    private var license by mutableStateOf<LicenseState>(LicenseState.NotNeeded)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         unlocked = savedInstanceState?.getBoolean(KEY_UNLOCKED) ?: false
         lockRequired = AppPrefs(this).lockEnabled
+        license = License.state(this)
         setContent {
             CenterLedgerTheme {
                 if (!lockRequired || unlocked) {
-                    CenterLedgerApp(onLockSettingChanged = { lockRequired = it; if (!it) unlocked = true })
+                    if (!License.canUse(license)) {
+                        ActivationScreen(state = license, onActivated = { license = License.state(this) }, onBack = null)
+                    } else {
+                        CenterLedgerApp(
+                            onLockSettingChanged = { lockRequired = it; if (!it) unlocked = true },
+                            license = license,
+                            onLicenseChanged = { license = License.state(this) }
+                        )
+                    }
                 } else {
                     LockScreen(noDeviceLock = deviceHasNoLock, onUnlock = ::authenticate, onOpenAnyway = { unlocked = true })
                 }
@@ -108,6 +122,7 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         lockRequired = AppPrefs(this).lockEnabled
+        license = License.state(this)
         // Lock again after a minute in the background
         if (backgroundAt > 0 && SystemClock.elapsedRealtime() - backgroundAt > 60_000) unlocked = false
         backgroundAt = 0
@@ -148,8 +163,10 @@ private fun LockScreen(noDeviceLock: Boolean, onUnlock: () -> Unit, onOpenAnyway
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(64.dp))
             Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text(AppPrefs(LocalContext.current).teacherName, style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary)
+            val teacher = AppPrefs(LocalContext.current).teacherName
+            if (teacher.isNotBlank()) {
+                Text(teacher, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            }
             if (noDeviceLock) {
                 Text(
                     "الموبايل مالوش بصمة ولا رمز قفل، فالتطبيق مش هيقدر يتقفل.\nاعمل قفل للموبايل من إعدادات الموبايل ← الأمان.",
@@ -169,7 +186,11 @@ private fun LockScreen(noDeviceLock: Boolean, onUnlock: () -> Unit, onOpenAnyway
 }
 
 @Composable
-private fun CenterLedgerApp(onLockSettingChanged: (Boolean) -> Unit) {
+private fun CenterLedgerApp(
+    onLockSettingChanged: (Boolean) -> Unit,
+    license: LicenseState,
+    onLicenseChanged: () -> Unit
+) {
     val context = LocalContext.current
     val viewModel: LedgerViewModel = viewModel(
         factory = LedgerViewModel.Factory(context.applicationContext as android.app.Application)
@@ -216,12 +237,24 @@ private fun CenterLedgerApp(onLockSettingChanged: (Boolean) -> Unit) {
                 onOpenPayments = { navController.navigate(Routes.PAYMENTS) },
                 teacherName = teacherName,
                 lockEnabled = lockEnabled,
+                licenseBanner = when (license) {
+                    is LicenseState.Trial -> "نسخة تجريبية: باقي ${license.daysLeft} يوم"
+                    is LicenseState.Active -> if (license.daysLeft <= 7) "الاشتراك هيخلص بعد ${license.daysLeft} يوم" else null
+                    else -> null
+                },
+                onOpenActivation = if (com.example.BuildConfig.LICENSED) {
+                    { navController.navigate(Routes.ACTIVATION) }
+                } else null,
                 onSaveSettings = { name, lock ->
                     viewModel.setTeacherName(name)
                     viewModel.setLockEnabled(lock)
                     onLockSettingChanged(lock)
                 }
             )
+        }
+
+        composable(Routes.ACTIVATION) {
+            ActivationScreen(state = license, onActivated = onLicenseChanged, onBack = { navController.popBackStack() })
         }
 
         composable(Routes.PAYMENTS) {

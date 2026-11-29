@@ -106,7 +106,10 @@ fun DashboardScreen(
     onOpenPayments: () -> Unit,
     teacherName: String,
     lockEnabled: Boolean,
-    onSaveSettings: (String, Boolean) -> Unit
+    onSaveSettings: (String, Boolean) -> Unit,
+    /** Commercial edition only: e.g. "نسخة تجريبية: باقي 5 يوم". */
+    licenseBanner: String? = null,
+    onOpenActivation: (() -> Unit)? = null
 ) {
     var showSettings by remember { mutableStateOf(false) }
     var showGroupDialog by remember { mutableStateOf(false) }
@@ -157,6 +160,23 @@ fun DashboardScreen(
                         onOpenSettings = { showSettings = true },
                         onOpenBackupRestore = onOpenBackupRestore
                     )
+                }
+
+                if (licenseBanner != null && onOpenActivation != null) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onOpenActivation)
+                        ) {
+                            Text(
+                                "$licenseBanner • دوس هنا للتفعيل",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
                 }
 
                 // Month Selector
@@ -358,6 +378,7 @@ fun DashboardScreen(
                         onValueChange = { name = it },
                         singleLine = true,
                         label = { Text("الاسم اللي يظهر في التطبيق") },
+                        placeholder = { Text("مثلاً: مستر أحمد") },
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(
@@ -371,6 +392,12 @@ fun DashboardScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         androidx.compose.material3.Switch(checked = lock, onCheckedChange = { lock = it })
+                    }
+                    if (onOpenActivation != null) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = { showSettings = false; onOpenActivation() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("الاشتراك والتفعيل") }
                     }
                 }
             },
@@ -453,12 +480,14 @@ private fun DashboardTopHeader(
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onBackground
             )
-            Text(
-                text = teacherName,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
+            if (teacherName.isNotBlank()) {
+                Text(
+                    text = teacherName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

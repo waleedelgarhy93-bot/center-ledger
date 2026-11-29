@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,21 +17,44 @@ android {
     applicationId = "com.aistudio.centerledger.k7m9qx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "1.2"
+    versionCode = 4
+    versionName = "1.3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
-  // Do not remove or modify these signingConfigs. They are necessary for building, installing,
-  // and updating Android apps in AI Studio.
+  // Two editions:
+  //  personal   = the owner's own copy: no activation, shows his name (build: assemblePersonalDebug)
+  //  commercial = the copy that is sold: needs an activation code (build: assembleCommercialRelease)
+  flavorDimensions += "edition"
+  productFlavors {
+    create("personal") {
+      dimension = "edition"
+      buildConfigField("boolean", "LICENSED", "false")
+      buildConfigField("String", "DEFAULT_TEACHER", "\"مستر وليد الجارحي\"")
+    }
+    create("commercial") {
+      dimension = "edition"
+      applicationId = "com.lopital.center"
+      buildConfigField("boolean", "LICENSED", "true")
+      buildConfigField("String", "DEFAULT_TEACHER", "\"\"")
+    }
+  }
+
+  // Store signing key: lives in H:\تطبيقات ذكاء\المفاتيح - سري (never in git).
+  val keystoreProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.reader(Charsets.UTF_8).use { load(it) } // UTF-8: the path is Arabic
+  }
+
   signingConfigs {
-    create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+    if (keystoreProps.getProperty("storeFile") != null) {
+      create("release") {
+        storeFile = file(keystoreProps.getProperty("storeFile"))
+        storePassword = keystoreProps.getProperty("storePassword")
+        keyAlias = keystoreProps.getProperty("keyAlias")
+        keyPassword = keystoreProps.getProperty("keyPassword")
+      }
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -43,11 +67,10 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      // Shrink + obfuscate: harder to read and patch
+      isMinifyEnabled = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
-      signingConfig = signingConfigs.getByName("release")
+      signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debugConfig")
     }
     debug {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in

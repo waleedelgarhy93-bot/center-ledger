@@ -739,6 +739,8 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         _paySearch.value = q
     }
 
+    private fun teacherPrefix() = _teacherName.value.takeIf { it.isNotBlank() }?.let { "$it • " }.orEmpty()
+
     // --- Settings ---
     fun setTeacherName(name: String) {
         val v = name.trim().ifEmpty { AppPrefs.DEFAULT_TEACHER }
@@ -869,7 +871,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
         val table = ExportTable(
             title = "${group.groupName} — ${s.centerName} • ${s.stageName}",
-            subtitle = "${_teacherName.value} • ${s.selectedMonth.toArabicDisplay()} • عدد الطلاب ${rows.size} • المواعيد: ${group.scheduleDaysAndTime}",
+            subtitle = "${teacherPrefix()}${s.selectedMonth.toArabicDisplay()} • عدد الطلاب ${rows.size} • المواعيد: ${group.scheduleDaysAndTime}",
             headers = headers,
             rows = body,
             weights = weights,
@@ -892,7 +894,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
         val table = ExportTable(
             title = "المدفوعات — ${s.selectedMonth.toArabicDisplay()}",
-            subtitle = "${_teacherName.value} • " + scope + statusLabel,
+            subtitle = teacherPrefix() + scope + statusLabel,
             headers = listOf("م", "الاسم", "السنتر", "المجموعة", "المطلوب", "المدفوع", "الحالة", "تاريخ الدفع"),
             rows = s.rows.mapIndexed { i, r ->
                 listOf<Any>(

@@ -19,3 +19,8 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Room entities / Moshi backup classes are read by name
+-keep class com.example.data.model.** { *; }
+-keep class com.example.data.repository.ImportedStudent { *; }
+-keepattributes Signature, *Annotation*, InnerClasses, EnclosingMethod

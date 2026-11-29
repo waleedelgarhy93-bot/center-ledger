@@ -15,6 +15,7 @@ class AppPrefs(context: Context) {
         set(v) = sp.edit().putBoolean("lock_enabled", v).apply()
 
     companion object {
-        const val DEFAULT_TEACHER = "مستر وليد الجارحي"
+        /** Personal edition: the owner's name. Commercial edition: empty (each customer types his own). */
+        val DEFAULT_TEACHER: String = com.example.BuildConfig.DEFAULT_TEACHER
     }
 }
