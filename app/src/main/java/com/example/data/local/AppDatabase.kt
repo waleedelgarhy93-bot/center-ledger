@@ -11,6 +11,9 @@ import com.example.data.model.AttendanceEntity
 import com.example.data.model.CenterEntity
 import com.example.data.model.ClassSessionEntity
 import com.example.data.model.ExpenseEntity
+import com.example.data.model.ScheduleItemEntity
+import com.example.data.model.BankQuestionEntity
+import com.example.data.model.CustomFormulaEntity
 import com.example.data.model.GradeStageEntity
 import com.example.data.model.MonthlyRecordEntity
 import com.example.data.model.StudentEntity
@@ -25,9 +28,12 @@ import com.example.data.model.StudyGroupEntity
         MonthlyRecordEntity::class,
         AttendanceEntity::class,
         ClassSessionEntity::class,
-        ExpenseEntity::class
+        ExpenseEntity::class,
+        ScheduleItemEntity::class,
+        BankQuestionEntity::class,
+        CustomFormulaEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -59,8 +65,33 @@ abstract class AppDatabase : RoomDatabase() {
                         prepopulateDefaults(db)
                     }
                 })
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
+        }
+
+        /** v4: timetable, question bank, teacher's own formulas (old data is kept as is). */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `schedule_items` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`title` TEXT NOT NULL, `groupId` INTEGER, `daysMask` INTEGER NOT NULL, `dateKey` TEXT, " +
+                        "`startMinute` INTEGER NOT NULL, `durationMinutes` INTEGER NOT NULL, `place` TEXT NOT NULL, " +
+                        "`notes` TEXT NOT NULL, `remindBefore` INTEGER NOT NULL, `kind` TEXT NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_schedule_items_groupId` ON `schedule_items` (`groupId`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `bank_questions` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`gradeId` TEXT NOT NULL, `unitId` TEXT NOT NULL, `type` TEXT NOT NULL, `text` TEXT NOT NULL, " +
+                        "`choices` TEXT NOT NULL, `answer` TEXT NOT NULL, `difficulty` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_bank_questions_gradeId` ON `bank_questions` (`gradeId`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `custom_formulas` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`gradeId` TEXT NOT NULL, `unitId` TEXT NOT NULL, `title` TEXT NOT NULL, `body` TEXT NOT NULL, " +
+                        "`note` TEXT NOT NULL, `replacesKey` TEXT NOT NULL, `hidden` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_custom_formulas_gradeId` ON `custom_formulas` (`gradeId`)")
+            }
         }
 
         /** v3: saved sessions and expenses (old data is kept as is). */

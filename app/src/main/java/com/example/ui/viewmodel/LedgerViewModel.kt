@@ -11,6 +11,15 @@ import com.example.data.model.AttendanceEntity
 import com.example.data.model.BackupPayload
 import com.example.data.model.ClassSessionEntity
 import com.example.data.model.ExpenseEntity
+import com.example.data.model.ScheduleItemEntity
+import com.example.data.model.BankQuestionEntity
+import com.example.data.model.CustomFormulaEntity
+import com.example.math.ExamBuilder
+import com.example.math.ExamSpec
+import com.example.math.FormulaLibrary
+import com.example.math.MathPdf
+import com.example.ui.screens.mergedFormulas
+import com.example.util.Reminders
 import com.example.util.AppPrefs
 import com.example.util.ArabicSearch
 import androidx.core.content.FileProvider
@@ -283,6 +292,8 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     init {
+        // Alarms are cleared when the app is updated; set them again
+        viewModelScope.launch(Dispatchers.IO) { runCatching { Reminders.rescheduleAll(getApplication()) } }
         viewModelScope.launch {
             _selectedMonth.collect { month ->
                 repository.ensureMonthlyRecordsForActiveStudents(month.toStorageKey())
@@ -740,6 +751,83 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun teacherPrefix() = _teacherName.value.takeIf { it.isNotBlank() }?.let { "$it • " }.orEmpty()
+
+    // --- Timetable ---
+    val scheduleItems: StateFlow<List<ScheduleItemEntity>> = repository.observeSchedule()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun saveSchedule(item: ScheduleItemEntity) {
+        viewModelScope.launch {
+            val id = repository.saveSchedule(item)
+            val saved = if (item.id == 0L) item.copy(id = id) else item
+            withContext(Dispatchers.IO) { Reminders.schedule(getApplication(), saved) }
+            _snackbarMessages.tryEmit(if (saved.remindBefore > 0) "اتحفظ، وهينبهك قبلها بـ ${saved.remindBefore} دقيقة" else "اتحفظ الموعد")
+        }
+    }
+
+    fun deleteSchedule(item: ScheduleItemEntity) {
+        viewModelScope.launch {
+            Reminders.cancel(getApplication(), item.id)
+            repository.deleteSchedule(item)
+            _snackbarMessages.tryEmit("اتمسح الموعد")
+        }
+    }
+
+    // --- Math library / question bank / exams ---
+    val customFormulas: StateFlow<List<CustomFormulaEntity>> = repository.observeCustomFormulas()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val bankQuestions: StateFlow<List<BankQuestionEntity>> = repository.observeBankQuestions()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun saveCustomFormula(f: CustomFormulaEntity) {
+        viewModelScope.launch { repository.saveCustomFormula(f); _snackbarMessages.tryEmit(if (f.hidden) "اتشال القانون" else "اتحفظ القانون") }
+    }
+
+    fun deleteCustomFormula(f: CustomFormulaEntity) {
+        viewModelScope.launch { repository.deleteCustomFormula(f); _snackbarMessages.tryEmit(if (f.replacesKey.isNotEmpty()) "رجع القانون الأصلي" else "اتمسح القانون") }
+    }
+
+    fun saveBankQuestion(q: BankQuestionEntity) {
+        viewModelScope.launch { repository.saveBankQuestion(q); _snackbarMessages.tryEmit("اتحفظ السؤال") }
+    }
+
+    fun deleteBankQuestion(q: BankQuestionEntity) {
+        viewModelScope.launch { repository.deleteBankQuestion(q); _snackbarMessages.tryEmit("اتمسح السؤال") }
+    }
+
+    fun exportExam(uri: Uri, spec: ExamSpec) {
+        val grade = FormulaLibrary.grade(spec.gradeId) ?: return
+        val mine = bankQuestions.value
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val versions = ExamBuilder.build(spec, mine)
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
+                        MathPdf.writeExam(getApplication(), spec, grade.name, _teacherName.value, versions, it)
+                    } ?: error("cannot open")
+                }.isSuccess
+            }
+            _snackbarMessages.tryEmit(if (ok) "اتحفظ الامتحان ونموذج الإجابة" else "فشل حفظ الملف")
+        }
+    }
+
+    fun exportFormulas(uri: Uri, gradeId: String, unitId: String?) {
+        val grade = FormulaLibrary.grade(gradeId) ?: return
+        val customs = customFormulas.value
+        val units = grade.units.filter { unitId == null || it.id == unitId }
+            .map { u -> u.name to mergedFormulas(grade, u.id, customs).map { it.first } }
+        val title = if (unitId == null) "قوانين ${grade.name}" else "قوانين ${grade.short}: ${units.firstOrNull()?.first.orEmpty()}"
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
+                        MathPdf.writeFormulas(getApplication(), title, _teacherName.value, units, it)
+                    } ?: error("cannot open")
+                }.isSuccess
+            }
+            _snackbarMessages.tryEmit(if (ok) "اتحفظت ورقة القوانين" else "فشل حفظ الملف")
+        }
+    }
 
     // --- Settings ---
     fun setTeacherName(name: String) {

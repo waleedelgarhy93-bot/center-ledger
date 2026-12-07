@@ -7,6 +7,9 @@ import com.example.data.model.BackupPayload
 import com.example.data.model.CenterEntity
 import com.example.data.model.ClassSessionEntity
 import com.example.data.model.ExpenseEntity
+import com.example.data.model.ScheduleItemEntity
+import com.example.data.model.BankQuestionEntity
+import com.example.data.model.CustomFormulaEntity
 import com.example.data.model.GradeStageEntity
 import com.example.data.model.MonthlyRecordEntity
 import com.example.data.model.SessionEntry
@@ -457,6 +460,17 @@ class LedgerRepository(
         }
     }
 
+    // --- Timetable / question bank / formulas ---
+    fun observeSchedule(): Flow<List<ScheduleItemEntity>> = dao.observeSchedule()
+    suspend fun saveSchedule(item: ScheduleItemEntity): Long = dao.upsertSchedule(item)
+    suspend fun deleteSchedule(item: ScheduleItemEntity) = dao.deleteSchedule(item)
+    fun observeBankQuestions(): Flow<List<BankQuestionEntity>> = dao.observeBankQuestions()
+    suspend fun saveBankQuestion(q: BankQuestionEntity): Long = dao.upsertBankQuestion(q)
+    suspend fun deleteBankQuestion(q: BankQuestionEntity) = dao.deleteBankQuestion(q)
+    fun observeCustomFormulas(): Flow<List<CustomFormulaEntity>> = dao.observeCustomFormulas()
+    suspend fun saveCustomFormula(f: CustomFormulaEntity): Long = dao.upsertCustomFormula(f)
+    suspend fun deleteCustomFormula(f: CustomFormulaEntity) = dao.deleteCustomFormula(f)
+
     // --- Expenses ---
     fun observeExpenses(monthYear: String): Flow<List<ExpenseEntity>> = dao.observeExpenses(monthYear)
     suspend fun saveExpense(e: ExpenseEntity) = dao.upsertExpense(e)
@@ -511,7 +525,7 @@ class LedgerRepository(
     // --- Backup & Restore (Local JSON) ---
     suspend fun exportBackupJson(): String {
         val payload = BackupPayload(
-            version = 3,
+            version = 4,
             exportedAtMillis = System.currentTimeMillis(),
             centers = dao.getAllCenters(),
             gradeStages = dao.getAllGradeStages(),
@@ -520,7 +534,10 @@ class LedgerRepository(
             monthlyRecords = dao.getAllMonthlyRecords(),
             attendance = dao.getAllAttendance(),
             sessions = dao.getAllSessions(),
-            expenses = dao.getAllExpenses()
+            expenses = dao.getAllExpenses(),
+            schedule = dao.getAllSchedule(),
+            bankQuestions = dao.getAllBankQuestions(),
+            customFormulas = dao.getAllCustomFormulas()
         )
         return backupAdapter.toJson(payload)
     }
@@ -535,6 +552,9 @@ class LedgerRepository(
             dao.clearAttendance()
             dao.clearSessions()
             dao.clearExpenses()
+            dao.clearSchedule()
+            dao.clearBankQuestions()
+            dao.clearCustomFormulas()
             dao.clearMonthlyRecords()
             dao.clearStudents()
             dao.clearStudyGroups()
@@ -550,6 +570,9 @@ class LedgerRepository(
             dao.insertAttendanceList(payload.attendance)
             dao.insertSessions(payload.sessions)
             dao.insertExpenses(payload.expenses)
+            dao.insertScheduleList(payload.schedule)
+            dao.insertBankQuestions(payload.bankQuestions)
+            dao.insertCustomFormulas(payload.customFormulas)
         }
     }
 

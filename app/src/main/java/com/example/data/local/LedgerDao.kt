@@ -10,6 +10,9 @@ import com.example.data.model.AttendanceEntity
 import com.example.data.model.CenterEntity
 import com.example.data.model.ClassSessionEntity
 import com.example.data.model.ExpenseEntity
+import com.example.data.model.ScheduleItemEntity
+import com.example.data.model.BankQuestionEntity
+import com.example.data.model.CustomFormulaEntity
 import com.example.data.model.GradeStageEntity
 import com.example.data.model.MonthlyRecordEntity
 import com.example.data.model.StudentEntity
@@ -216,4 +219,64 @@ interface LedgerDao {
 
     @Query("DELETE FROM expenses")
     suspend fun clearExpenses()
+
+    // --- Timetable ---
+    @Query("SELECT * FROM schedule_items ORDER BY startMinute ASC")
+    fun observeSchedule(): Flow<List<ScheduleItemEntity>>
+
+    @Query("SELECT * FROM schedule_items")
+    suspend fun getAllSchedule(): List<ScheduleItemEntity>
+
+    @Query("SELECT * FROM schedule_items WHERE id = :id LIMIT 1")
+    suspend fun getScheduleItem(id: Long): ScheduleItemEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSchedule(item: ScheduleItemEntity): Long
+
+    @Delete
+    suspend fun deleteSchedule(item: ScheduleItemEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertScheduleList(list: List<ScheduleItemEntity>)
+
+    @Query("DELETE FROM schedule_items")
+    suspend fun clearSchedule()
+
+    // --- Question bank (teacher's own questions) ---
+    @Query("SELECT * FROM bank_questions ORDER BY id DESC")
+    fun observeBankQuestions(): Flow<List<BankQuestionEntity>>
+
+    @Query("SELECT * FROM bank_questions")
+    suspend fun getAllBankQuestions(): List<BankQuestionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBankQuestion(q: BankQuestionEntity): Long
+
+    @Delete
+    suspend fun deleteBankQuestion(q: BankQuestionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBankQuestions(list: List<BankQuestionEntity>)
+
+    @Query("DELETE FROM bank_questions")
+    suspend fun clearBankQuestions()
+
+    // --- Teacher's own formulas ---
+    @Query("SELECT * FROM custom_formulas")
+    fun observeCustomFormulas(): Flow<List<CustomFormulaEntity>>
+
+    @Query("SELECT * FROM custom_formulas")
+    suspend fun getAllCustomFormulas(): List<CustomFormulaEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCustomFormula(f: CustomFormulaEntity): Long
+
+    @Delete
+    suspend fun deleteCustomFormula(f: CustomFormulaEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCustomFormulas(list: List<CustomFormulaEntity>)
+
+    @Query("DELETE FROM custom_formulas")
+    suspend fun clearCustomFormulas()
 }

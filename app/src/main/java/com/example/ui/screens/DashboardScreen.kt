@@ -36,6 +36,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
@@ -109,7 +111,11 @@ fun DashboardScreen(
     onSaveSettings: (String, Boolean) -> Unit,
     /** Commercial edition only: e.g. "نسخة تجريبية: باقي 5 يوم". */
     licenseBanner: String? = null,
-    onOpenActivation: (() -> Unit)? = null
+    onOpenActivation: (() -> Unit)? = null,
+    onOpenSchedule: () -> Unit = {},
+    onOpenLibrary: () -> Unit = {},
+    /** e.g. "مراجعة تالتة إعدادي — النهاردة 5:00 م" */
+    nextAppointment: String? = null
 ) {
     var showSettings by remember { mutableStateOf(false) }
     var showGroupDialog by remember { mutableStateOf(false) }
@@ -200,10 +206,27 @@ fun DashboardScreen(
 
                 // Quick actions
                 item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        QuickActionTile("المدفوعات", Icons.Default.Payments, LedgerStatusColors.PaidText, Modifier.weight(1f), onOpenPayments)
-                        QuickActionTile("السناتر والمراحل", Icons.Default.AccountBalance, MaterialTheme.colorScheme.primary, Modifier.weight(1f), onOpenManageTaxonomy)
-                        QuickActionTile("نسخة احتياطية", Icons.Default.Backup, MaterialTheme.colorScheme.secondary, Modifier.weight(1f), onOpenBackupRestore)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            QuickActionTile("الجدول", Icons.Default.CalendarMonth, Color(0xFF7B3FC6), Modifier.weight(1f), onOpenSchedule)
+                            QuickActionTile("مكتبة الرياضيات", Icons.Default.Functions, Color(0xFFD35400), Modifier.weight(1f), onOpenLibrary)
+                            QuickActionTile("المدفوعات", Icons.Default.Payments, LedgerStatusColors.PaidText, Modifier.weight(1f), onOpenPayments)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            QuickActionTile("السناتر والمراحل", Icons.Default.AccountBalance, MaterialTheme.colorScheme.primary, Modifier.weight(1f), onOpenManageTaxonomy)
+                            QuickActionTile("نسخة احتياطية", Icons.Default.Backup, MaterialTheme.colorScheme.secondary, Modifier.weight(1f), onOpenBackupRestore)
+                        }
+                        if (nextAppointment != null) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF7B3FC6).copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, Color(0xFF7B3FC6).copy(alpha = 0.3f)),
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onOpenSchedule)
+                            ) {
+                                Text("موعدك الجاي: $nextAppointment", color = Color(0xFF7B3FC6), fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                            }
+                        }
                     }
                 }
 

@@ -36,6 +36,8 @@ import com.example.util.AppPrefs
 import com.example.util.License
 import com.example.util.LicenseState
 import com.example.ui.screens.ActivationScreen
+import com.example.ui.screens.ScheduleScreen
+import com.example.ui.screens.LibraryScreen
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.SnackbarHostState
@@ -69,6 +71,8 @@ private object Routes {
     const val BACKUP_RESTORE = "backup_restore"
     const val PAYMENTS = "payments"
     const val ACTIVATION = "activation"
+    const val SCHEDULE = "schedule"
+    const val LIBRARY = "library"
 
     fun groupDetail(groupId: Long) = "group/$groupId"
     fun studentForm(groupId: Long, studentId: Long? = null): String =
@@ -204,6 +208,23 @@ private fun CenterLedgerApp(
     val pendingRestore by viewModel.pendingRestorePayload.collectAsStateWithLifecycle()
     val pendingImport by viewModel.pendingImport.collectAsStateWithLifecycle()
     val teacherName by viewModel.teacherName.collectAsStateWithLifecycle()
+    val scheduleItems by viewModel.scheduleItems.collectAsStateWithLifecycle()
+    val nextAppointment = remember(scheduleItems) {
+        val now = System.currentTimeMillis()
+        scheduleItems.mapNotNull { item -> com.example.util.Reminders.nextStart(item, now - item.durationMinutes * 60_000L)?.let { it to item } }
+            .filter { (start, item) -> start + item.durationMinutes * 60_000L > now }
+            .minByOrNull { it.first }
+            ?.let { (start, item) ->
+                val day = com.example.util.DayDate.from(java.util.Calendar.getInstance().apply { timeInMillis = start })
+                val today = com.example.util.DayDate.today()
+                val dayLabel = when (day) {
+                    today -> "النهاردة"
+                    today.plusDays(1) -> "بكرة"
+                    else -> day.toArabicDisplay().substringBefore(' ')
+                }
+                "${item.title} — $dayLabel ${com.example.util.Reminders.timeLabel(item.startMinute)}"
+            }
+    }
     val lockEnabled by viewModel.lockEnabled.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
@@ -245,11 +266,46 @@ private fun CenterLedgerApp(
                 onOpenActivation = if (com.example.BuildConfig.LICENSED) {
                     { navController.navigate(Routes.ACTIVATION) }
                 } else null,
+                onOpenSchedule = { navController.navigate(Routes.SCHEDULE) },
+                onOpenLibrary = { navController.navigate(Routes.LIBRARY) },
+                nextAppointment = nextAppointment,
                 onSaveSettings = { name, lock ->
                     viewModel.setTeacherName(name)
                     viewModel.setLockEnabled(lock)
                     onLockSettingChanged(lock)
                 }
+            )
+        }
+
+        composable(Routes.SCHEDULE) {
+            ScheduleScreen(
+                items = scheduleItems,
+                groups = dashboardState.allGroups,
+                snackbarHostState = snackbarHostState,
+                onNavigateBack = { navController.popBackStack() },
+                onSave = viewModel::saveSchedule,
+                onDelete = viewModel::deleteSchedule,
+                onOpenGroup = { gid ->
+                    viewModel.openGroup(gid)
+                    navController.navigate(Routes.groupDetail(gid))
+                }
+            )
+        }
+
+        composable(Routes.LIBRARY) {
+            val customFormulas by viewModel.customFormulas.collectAsStateWithLifecycle()
+            val bankQuestions by viewModel.bankQuestions.collectAsStateWithLifecycle()
+            LibraryScreen(
+                customFormulas = customFormulas,
+                bankQuestions = bankQuestions,
+                snackbarHostState = snackbarHostState,
+                onNavigateBack = { navController.popBackStack() },
+                onSaveFormula = viewModel::saveCustomFormula,
+                onDeleteFormula = viewModel::deleteCustomFormula,
+                onSaveQuestion = viewModel::saveBankQuestion,
+                onDeleteQuestion = viewModel::deleteBankQuestion,
+                onExportFormulas = viewModel::exportFormulas,
+                onExportExam = viewModel::exportExam
             )
         }
 

@@ -199,9 +199,65 @@ data class ExpenseEntity(
     val centerId: Long? = null
 )
 
+/**
+ * One entry of the teacher's timetable. [groupId] = null means a personal appointment
+ * not tied to a group. Weekly items use [daysMask] (bit 0 = Sunday ... bit 6 = Saturday);
+ * one-time items use [dateKey] (yyyy-MM-dd) and daysMask = 0.
+ */
+@JsonClass(generateAdapter = true)
+@Entity(tableName = "schedule_items", indices = [Index(value = ["groupId"])])
+data class ScheduleItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val title: String,
+    val groupId: Long? = null,
+    val daysMask: Int = 0,
+    val dateKey: String? = null,
+    /** Minutes after midnight. */
+    val startMinute: Int,
+    val durationMinutes: Int = 60,
+    val place: String = "",
+    val notes: String = "",
+    /** Minutes before the start to remind; 0 = no reminder. */
+    val remindBefore: Int = 30,
+    /** CLASS, REVIEW or OTHER */
+    val kind: String = "CLASS"
+)
+
+/** A question the teacher typed into the question bank. */
+@JsonClass(generateAdapter = true)
+@Entity(tableName = "bank_questions", indices = [Index(value = ["gradeId"])])
+data class BankQuestionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val gradeId: String,
+    val unitId: String,
+    /** MCQ, COMPLETE or ESSAY */
+    val type: String,
+    val text: String,
+    /** MCQ choices, one per line (the first line is NOT necessarily the answer). */
+    val choices: String = "",
+    val answer: String,
+    /** 1 easy, 2 medium, 3 hard */
+    val difficulty: Int = 2
+)
+
+/** A formula the teacher added or corrected (overrides / extends the built-in library). */
+@JsonClass(generateAdapter = true)
+@Entity(tableName = "custom_formulas", indices = [Index(value = ["gradeId"])])
+data class CustomFormulaEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val gradeId: String,
+    val unitId: String,
+    val title: String,
+    val body: String,
+    val note: String = "",
+    /** Key of the built-in formula this replaces, or "" for a new one. */
+    val replacesKey: String = "",
+    val hidden: Boolean = false
+)
+
 @JsonClass(generateAdapter = true)
 data class BackupPayload(
-    val version: Int = 3,
+    val version: Int = 4,
     val exportedAtMillis: Long = System.currentTimeMillis(),
     val centers: List<CenterEntity>,
     val gradeStages: List<GradeStageEntity>,
@@ -210,5 +266,8 @@ data class BackupPayload(
     val monthlyRecords: List<MonthlyRecordEntity>,
     val attendance: List<AttendanceEntity> = emptyList(),
     val sessions: List<ClassSessionEntity> = emptyList(),
-    val expenses: List<ExpenseEntity> = emptyList()
+    val expenses: List<ExpenseEntity> = emptyList(),
+    val schedule: List<ScheduleItemEntity> = emptyList(),
+    val bankQuestions: List<BankQuestionEntity> = emptyList(),
+    val customFormulas: List<CustomFormulaEntity> = emptyList()
 )
