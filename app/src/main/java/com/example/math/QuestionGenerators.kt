@@ -58,22 +58,32 @@ object QuestionGenerators {
     private class Template(val gradeId: String, val unitId: String, val difficulty: Int, val make: R.() -> Q)
 
     private val templates = ArrayList<Template>()
-    private fun t(g: String, u: String, d: Int = 2, make: R.() -> Q) { templates += Template(g, u, d, make) }
+    internal fun t(g: String, u: String, d: Int = 2, make: R.() -> Q) { templates += Template(g, u, d, make) }
 
-    fun countFor(gradeId: String, unitId: String) = templates.count { it.gradeId == gradeId && it.unitId == unitId }
+    /** "q7/expr" -> ["g7/algebra"]: a unit can reuse the templates of another curriculum's unit. */
+    private val aliases = HashMap<String, MutableList<String>>()
+    internal fun alias(target: String, vararg sources: String) { aliases.getOrPut(target) { ArrayList() } += sources }
+
+    private fun poolFor(gradeId: String, unitId: String): List<Template> {
+        val keys = setOf("$gradeId/$unitId") + aliases["$gradeId/$unitId"].orEmpty()
+        return templates.filter { "${it.gradeId}/${it.unitId}" in keys }
+    }
+
+    fun countFor(gradeId: String, unitId: String) = poolFor(gradeId, unitId).size
 
     fun hasTemplates(gradeId: String, unitId: String) = countFor(gradeId, unitId) > 0
 
     /** Builds one question from a random template of the given units. */
     fun generate(gradeId: String, unitIds: Collection<String>, rnd: Random, maxDifficulty: Int = 3): GenQuestion? {
-        val pool = templates.filter { it.gradeId == gradeId && it.unitId in unitIds && it.difficulty <= maxDifficulty }
+        val pool = unitIds.flatMap { u -> poolFor(gradeId, u).filter { it.difficulty <= maxDifficulty }.map { u to it } }
         if (pool.isEmpty()) return null
-        val tp = pool[rnd.nextInt(pool.size)]
-        return build(tp, rnd)
+        val (unitId, tp) = pool[rnd.nextInt(pool.size)]
+        return build(tp, rnd, gradeId, unitId)
     }
 
-    private fun build(tp: Template, rnd: Random): GenQuestion {
-        val q = tp.make(R(rnd))
+    private fun build(tp: Template, rnd: Random, gradeId: String, unitId: String): GenQuestion {
+        val q0 = tp.make(R(rnd))
+        val q = if (gradeId.startsWith("q")) Q(q0.text.replace("جنيه", "ريال"), q0.correct.replace("جنيه", "ريال"), q0.wrong.map { it.replace("جنيه", "ريال") }, q0.solution.replace("جنيه", "ريال")) else q0
         val options = LinkedHashSet<String>()
         options += q.correct
         q.wrong.filter { it != q.correct }.forEach { if (options.size < 4) options += it }
@@ -90,12 +100,12 @@ object QuestionGenerators {
             k++
         }
         val shuffled = options.toList().shuffled(rnd)
-        return GenQuestion(tp.gradeId, tp.unitId, q.text, shuffled, shuffled.indexOf(q.correct), q.solution, tp.difficulty)
+        return GenQuestion(gradeId, unitId, q.text, shuffled, shuffled.indexOf(q.correct), q.solution, tp.difficulty)
     }
 
     /** All templates of a unit, one sample each (for "show me examples"). */
     fun samples(gradeId: String, unitId: String, rnd: Random): List<GenQuestion> =
-        templates.filter { it.gradeId == gradeId && it.unitId == unitId }.map { build(it, rnd) }
+        poolFor(gradeId, unitId).map { build(it, rnd, gradeId, unitId) }
 
     init {
         // =================================================== أولى إعدادي
@@ -612,6 +622,8 @@ object QuestionGenerators {
             Q("عزم قوة مقدارها ${m("$f")} نيوتن حول نقطة تبعد عن خط عملها ${m("$d")} م = ", "${f * d} نيوتن.م", listOf("${f + d} نيوتن.م", "${f / d.coerceAtLeast(1)} نيوتن.م", "${f * d * 2} نيوتن.م"),
                 m("M = F × d = $f × $d"))
         }
+        registerTerm2Templates()
+        registerQatarTemplates()
     }
 
     /** 12 -> ¹² */
@@ -620,7 +632,7 @@ object QuestionGenerators {
     }.joinToString("")
 
     /** Signed term after the first one: "+ 3x", "− x", "" for 0. */
-    private fun tm(c: Int, v: String): String = when {
+    internal fun tm(c: Int, v: String): String = when {
         c == 0 -> ""
         v.isEmpty() -> if (c > 0) " + $c" else " − ${-c}"
         c == 1 -> " + $v"
@@ -629,13 +641,13 @@ object QuestionGenerators {
         else -> " − ${-c}$v"
     }
     /** Leading term: "x²", "−x²", "3x²". */
-    private fun lead(c: Int, v: String) = when (c) { 1 -> v; -1 -> "−$v"; else -> "$c$v" }
+    internal fun lead(c: Int, v: String) = when (c) { 1 -> v; -1 -> "−$v"; else -> "$c$v" }
     /** ax² + bx + c written properly. */
     fun quad(a: Int, b: Int, c: Int, x: String = "x") = lead(a, "$x²") + tm(b, x) + tm(c, "")
-    private fun par(v: Int) = if (v < 0) "($v)" else "$v"
+    internal fun par(v: Int) = if (v < 0) "($v)" else "$v"
 
     private fun sgn(v: Int) = if (v >= 0) "+ $v" else "− ${-v}"
-    private fun sgnC(v: Int) = if (v >= 0) "+ $v" else "− ${-v}"
+    internal fun sgnC(v: Int) = if (v >= 0) "+ $v" else "− ${-v}"
 
     fun nCr(n: Int, r: Int): Long { var res = 1L; for (k in 1..r) res = res * (n - r + k) / k; return res }
     fun nPr(n: Int, r: Int): Long { var res = 1L; for (k in 0 until r) res *= (n - k); return res }

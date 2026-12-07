@@ -3,9 +3,22 @@ package com.example.math
 /** One formula / rule / note. [body] is math (shown left-to-right). */
 data class Formula(val key: String, val title: String, val body: String, val note: String = "")
 
-data class MathUnit(val id: String, val name: String, val formulas: List<Formula>)
+data class MathUnit(val id: String, val name: String, val formulas: List<Formula>, val term: Int = 1)
 
-data class Grade(val id: String, val name: String, val short: String, val units: List<MathUnit>)
+data class Grade(val id: String, val name: String, val short: String, val units: List<MathUnit>, val country: String = "eg") {
+    operator fun plus(extra: List<MathUnit>) = copy(units = units + extra)
+}
+
+/** term: 1 = الترم الأول، 2 = الترم الثاني، 0 = السنة كلها */
+internal class UnitBuilder(private val gradeId: String, private val unitId: String) {
+    val list = ArrayList<Formula>()
+    fun f(title: String, body: String, note: String = "") {
+        list += Formula("$gradeId.$unitId.${list.size + 1}", title, body, note)
+    }
+}
+
+internal fun unit(gradeId: String, id: String, name: String, term: Int = 1, block: UnitBuilder.() -> Unit) =
+    MathUnit(id, name, UnitBuilder(gradeId, id).apply(block).list, term)
 
 /**
  * Built-in formulas for the Egyptian curriculum, prep 1 to secondary 3.
@@ -14,17 +27,12 @@ data class Grade(val id: String, val name: String, val short: String, val units:
  */
 object FormulaLibrary {
 
-    private class UnitBuilder(private val gradeId: String, private val unitId: String) {
-        val list = ArrayList<Formula>()
-        fun f(title: String, body: String, note: String = "") {
-            list += Formula("$gradeId.$unitId.${list.size + 1}", title, body, note)
-        }
+    val grades: List<Grade> by lazy {
+        listOf(
+            g7() + EgyptTerm2.g7(), g8() + EgyptTerm2.g8(), g9() + EgyptTerm2.g9(), g10() + EgyptTerm2.g10(),
+            g11() + EgyptTerm2.g11(), g12stat(), g12sci() + EgyptTerm2.g12()
+        ) + QatarCurriculum.grades()
     }
-
-    private fun unit(gradeId: String, id: String, name: String, block: UnitBuilder.() -> Unit) =
-        MathUnit(id, name, UnitBuilder(gradeId, id).apply(block).list)
-
-    val grades: List<Grade> by lazy { listOf(g7(), g8(), g9(), g10(), g11(), g12stat(), g12sci()) }
 
     fun grade(id: String) = grades.firstOrNull { it.id == id }
 
@@ -254,7 +262,7 @@ object FormulaLibrary {
 
     // ------------------------------------------------------------------ تالتة ثانوي إحصاء
     private fun g12stat() = Grade("g12s", "الصف الثالث الثانوي (إحصاء)", "3 ث إحصاء", listOf(
-        unit("g12s", "correlation", "الارتباط والانحدار") {
+        unit("g12s", "correlation", "الارتباط والانحدار", term = 0) {
             f("معامل ارتباط بيرسون", "r = (nΣxy − ΣxΣy) ÷ √( [nΣx² − (Σx)²][nΣy² − (Σy)²] )")
             f("معامل ارتباط الرتب (سبيرمان)", "r = 1 − 6Σd² ÷ ( n(n² − 1) )", "d الفرق بين رتبتي القيمتين")
             f("قيم معامل الارتباط", "−1 ≤ r ≤ 1", "قرب 1 طردي قوي ، قرب −1 عكسي قوي ، قرب 0 ضعيف")
@@ -262,7 +270,7 @@ object FormulaLibrary {
             f("ميل خط الانحدار", "b = (nΣxy − ΣxΣy) ÷ (nΣx² − (Σx)²)")
             f("الجزء المقطوع", "a = ȳ − b x̄")
         },
-        unit("g12s", "measures", "مقاييس متقدمة في الإحصاء") {
+        unit("g12s", "measures", "مقاييس متقدمة في الإحصاء", term = 0) {
             f("الوسط الحسابي", "x̄ = Σx ÷ n      ،      لتوزيع: Σxk ÷ Σk")
             f("الانحراف المعياري", "σ = √( Σ(x − x̄)² ÷ n )")
             f("التباين", "σ² = Σx² ÷ n − x̄²")
@@ -270,7 +278,7 @@ object FormulaLibrary {
             f("الدرجة المعيارية", "z = (x − μ) ÷ σ")
             f("التوزيع الطبيعي", "P(μ − σ < X < μ + σ) ≈ 68%      ±2σ ≈ 95%      ±3σ ≈ 99.7%")
         },
-        unit("g12s", "probability", "الاحتمال") {
+        unit("g12s", "probability", "الاحتمال", term = 0) {
             f("احتمال حدث", "P(A) = n(A) ÷ n(S)      ،      0 ≤ P(A) ≤ 1")
             f("الحدث المكمل", "P(A′) = 1 − P(A)")
             f("الاتحاد", "P(A ∪ B) = P(A) + P(B) − P(A ∩ B)")
@@ -284,7 +292,7 @@ object FormulaLibrary {
 
     // ------------------------------------------------------------------ تالتة ثانوي علمي رياضة
     private fun g12sci() = Grade("g12", "الصف الثالث الثانوي (علمي رياضة)", "3 ث رياضة", listOf(
-        unit("g12", "algebra", "الجبر") {
+        unit("g12", "algebra", "الجبر", term = 0) {
             f("التباديل والتوافيق", "ⁿPᵣ = n! ÷ (n − r)!      ⁿCᵣ = n! ÷ ( r!(n − r)! )")
             f("خواص التوافيق", "ⁿCᵣ = ⁿCₙ₋ᵣ      ⁿCᵣ + ⁿCᵣ₋₁ = ⁿ⁺¹Cᵣ")
             f("الحد العام في ذات الحدين", "Tᵣ₊₁ = ⁿCᵣ xⁿ⁻ʳ aʳ", "عدد الحدود = n + 1")
@@ -294,7 +302,7 @@ object FormulaLibrary {
             f("الجذور التكعيبية للواحد", "1 ، ω ، ω²      1 + ω + ω² = 0      ω³ = 1")
             f("المحدد من الرتبة الثانية", "| a  b ; c  d | = ad − bc")
         },
-        unit("g12", "calculus", "التفاضل والتكامل") {
+        unit("g12", "calculus", "التفاضل والتكامل", term = 0) {
             f("مشتقة القوة", "d/dx (xⁿ) = n xⁿ⁻¹")
             f("الضرب والقسمة", "(uv)′ = u′v + uv′      (u/v)′ = (u′v − uv′) ÷ v²")
             f("قاعدة السلسلة", "dy/dx = dy/du × du/dx")
@@ -309,7 +317,7 @@ object FormulaLibrary {
             f("المساحة", "A = ∫ₐᵇ |f(x)| dx")
             f("حجم الجسم الدوراني", "V = π ∫ₐᵇ y² dx")
         },
-        unit("g12", "statics", "الاستاتيكا") {
+        unit("g12", "statics", "الاستاتيكا", term = 0) {
             f("محصلة قوتين", "R² = F₁² + F₂² + 2F₁F₂ cos θ")
             f("اتجاه المحصلة", "tan α = F₂ sin θ ÷ (F₁ + F₂ cos θ)")
             f("قاعدة لامي", "F₁/sin θ₁ = F₂/sin θ₂ = F₃/sin θ₃", "لثلاث قوى متزنة متلاقية في نقطة")
@@ -317,7 +325,7 @@ object FormulaLibrary {
             f("العزم", "M = F × d", "d البعد العمودي بين خط عمل القوة والنقطة")
             f("شروط اتزان جسم", "Σ القوى = 0      Σ العزوم حول أي نقطة = 0")
         },
-        unit("g12", "dynamics", "الديناميكا") {
+        unit("g12", "dynamics", "الديناميكا", term = 0) {
             f("معادلات الحركة بعجلة منتظمة", "v = u + at      s = ut + ½at²      v² = u² + 2as")
             f("قانون نيوتن الثاني", "F = m a      W = m g   (g = 9.8 م/ث²)")
             f("كمية الحركة والدفع", "H = m v      I = F t = m(v − u)")

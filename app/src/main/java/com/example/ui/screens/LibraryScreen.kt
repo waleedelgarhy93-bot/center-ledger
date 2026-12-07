@@ -118,7 +118,14 @@ fun LibraryScreen(
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var gradeId by rememberSaveable { mutableStateOf("g9") }
-    val grade = FormulaLibrary.grade(gradeId) ?: FormulaLibrary.grades.first()
+    var term by rememberSaveable { mutableIntStateOf(0) } // 0 = الكل
+    val fullGrade = FormulaLibrary.grade(gradeId) ?: FormulaLibrary.grades.first()
+    val country = fullGrade.country
+    val hasTerms = fullGrade.units.any { it.term == 2 }
+    val grade = remember(fullGrade, term) {
+        if (term == 0 || !hasTerms) fullGrade
+        else fullGrade.copy(units = fullGrade.units.filter { it.term == term || it.term == 0 }).let { if (it.units.isEmpty()) fullGrade else it }
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -140,8 +147,25 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                items(FormulaLibrary.grades, key = { it.id }) { g ->
+                item {
+                    FilterChip(selected = country == "eg", onClick = { if (country != "eg") gradeId = "g9" }, label = { Text("منهج مصر") })
+                }
+                item {
+                    FilterChip(selected = country == "qa", onClick = { if (country != "qa") gradeId = "q9" }, label = { Text("منهج قطر") })
+                }
+                item { Spacer(Modifier.width(8.dp)) }
+                items(FormulaLibrary.grades.filter { it.country == country }, key = { it.id }) { g ->
                     FilterChip(selected = g.id == grade.id, onClick = { gradeId = g.id }, label = { Text(g.short) })
+                }
+            }
+            if (hasTerms) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0 to "السنة كلها", 1 to "الترم الأول", 2 to "الترم التاني").forEach { (k, l) ->
+                        FilterChip(selected = term == k, onClick = { term = k }, label = { Text(l) })
+                    }
                 }
             }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -322,7 +346,7 @@ private fun BankTab(
     onSave: (BankQuestionEntity) -> Unit,
     onDelete: (BankQuestionEntity) -> Unit
 ) {
-    var unitId by remember(grade.id) { mutableStateOf(grade.units.first().id) }
+    var unitId by remember(grade.id, grade.units) { mutableStateOf(grade.units.first().id) }
     var seed by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var editing by remember { mutableStateOf<BankQuestionEntity?>(null) }
     var showEditor by remember { mutableStateOf(false) }
@@ -449,14 +473,14 @@ private fun QuestionEditor(initial: BankQuestionEntity?, gradeId: String, unitId
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExamTab(grade: Grade, bank: List<BankQuestionEntity>, onExport: (Uri, ExamSpec) -> Unit) {
-    var units by remember(grade.id) { mutableStateOf(grade.units.map { it.id }.toSet()) }
+    var units by remember(grade.id, grade.units) { mutableStateOf(grade.units.map { it.id }.toSet()) }
     var mcq by remember { mutableIntStateOf(10) }
     var written by remember { mutableIntStateOf(4) }
     var versions by remember { mutableIntStateOf(1) }
     var maxDiff by remember { mutableIntStateOf(3) }
     var duration by remember { mutableIntStateOf(60) }
     var useMine by remember { mutableStateOf(true) }
-    var title by remember(grade.id) { mutableStateOf("امتحان رياضيات - ${grade.short}") }
+    var title by remember(grade.id, grade.units) { mutableStateOf("امتحان رياضيات - ${grade.short}") }
     var seed by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val spec = ExamSpec(grade.id, grade.units.map { it.id }.filter { it in units }, mcq, written, versions, title.trim().ifEmpty { "امتحان" },
         duration, maxDiff, useMine, seed)
