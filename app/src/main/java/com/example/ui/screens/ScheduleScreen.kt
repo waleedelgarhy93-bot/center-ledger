@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -65,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -103,11 +105,12 @@ fun ScheduleScreen(
     groups: List<GroupSummaryUi>,
     snackbarHostState: SnackbarHostState,
     onNavigateBack: () -> Unit,
-    onSave: (ScheduleItemEntity) -> Unit,
+    onSave: (List<ScheduleItemEntity>) -> Unit,
     onDelete: (ScheduleItemEntity) -> Unit,
     onOpenGroup: (Long) -> Unit
 ) {
     val context = LocalContext.current
+    var showSound by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) } // 0 all, 1 personal, 2 groups
     var weekStart by remember { mutableStateOf(saturdayOf(DayDate.today())) }
     var editing by remember { mutableStateOf<ScheduleItemEntity?>(null) }
@@ -138,7 +141,10 @@ fun ScheduleScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = { IconButton(onClick = onNavigateBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع") } },
-                title = { Text("جدول المواعيد") }
+                title = { Text("جدول المواعيد") },
+                actions = {
+                    IconButton(onClick = { showSound = true }) { Icon(Icons.Default.MusicNote, contentDescription = "صوت التنبيه") }
+                }
             )
         },
         floatingActionButton = {
@@ -256,6 +262,8 @@ fun ScheduleScreen(
         )
     }
 
+    if (showSound) ReminderSoundDialog(onDismiss = { showSound = false })
+
     if (showEditor) {
         ScheduleEditor(
             initial = editing,
@@ -328,7 +336,7 @@ private fun ScheduleEditor(
     groups: List<GroupSummaryUi>,
     defaultDay: DayDate,
     onDismiss: () -> Unit,
-    onSave: (ScheduleItemEntity) -> Unit
+    onSave: (List<ScheduleItemEntity>) -> Unit
 ) {
     var title by remember { mutableStateOf(initial?.title ?: "") }
     var kind by remember { mutableStateOf(initial?.kind ?: "CLASS") }
@@ -342,6 +350,12 @@ private fun ScheduleEditor(
     var notes by remember { mutableStateOf(initial?.notes ?: "") }
     var remind by remember { mutableIntStateOf(initial?.remindBefore ?: 30) }
     var showTime by remember { mutableStateOf(false) }
+    // a different hour for each weekday (Calendar.DAY_OF_WEEK -> minute of day)
+    var perDay by remember { mutableStateOf(false) }
+    val dayStart = remember { mutableStateMapOf<Int, Int>() }
+    var timeFor by remember { mutableStateOf<Int?>(null) } // null = the shared hour
+    val selectedDays = WEEK_ORDER.filter { daysMask and (1 shl (it - 1)) != 0 }
+    fun startOf(dow: Int) = if (perDay) dayStart[dow] ?: start else start
     var showDate by remember { mutableStateOf(false) }
     val groupLabel = groups.firstOrNull { it.group.id == groupId }?.let { "${it.group.groupName} • ${it.centerName}" }
     val valid = (title.isNotBlank() || groupLabel != null) && (!weekly || daysMask != 0)
@@ -385,8 +399,22 @@ private fun ScheduleEditor(
                     }
                 }
 
-                OutlinedButton(onClick = { showTime = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("الساعة: ${Reminders.timeLabel(start)} لحد ${Reminders.timeLabel(start + duration)}")
+                if (weekly && selectedDays.size > 1) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = !perDay, onClick = { perDay = false }, label = { Text("نفس الساعة كل الأيام") })
+                        FilterChip(selected = perDay, onClick = { perDay = true }, label = { Text("ساعة مختلفة لكل يوم") })
+                    }
+                }
+                if (weekly && perDay && selectedDays.size > 1) {
+                    selectedDays.forEach { dow ->
+                        OutlinedButton(onClick = { timeFor = dow; showTime = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text("${Reminders.dayName(dow)}: ${Reminders.timeLabel(startOf(dow))} لحد ${Reminders.timeLabel(startOf(dow) + duration)}")
+                        }
+                    }
+                } else {
+                    OutlinedButton(onClick = { timeFor = null; showTime = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("الساعة: ${Reminders.timeLabel(start)} لحد ${Reminders.timeLabel(start + duration)}")
+                    }
                 }
                 Text("المدة", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -411,33 +439,50 @@ private fun ScheduleEditor(
         },
         confirmButton = {
             Button(enabled = valid, onClick = {
-                onSave(
-                    ScheduleItemEntity(
-                        id = initial?.id ?: 0L,
-                        title = title.trim().ifEmpty { groupLabel.orEmpty() },
-                        groupId = groupId,
-                        daysMask = if (weekly) daysMask else 0,
-                        dateKey = if (weekly) null else dateKey,
-                        startMinute = start,
-                        durationMinutes = duration,
-                        place = place.trim(),
-                        notes = notes.trim(),
-                        remindBefore = remind,
-                        kind = kind
-                    )
+                val base = ScheduleItemEntity(
+                    id = initial?.id ?: 0L,
+                    title = title.trim().ifEmpty { groupLabel.orEmpty() },
+                    groupId = groupId,
+                    daysMask = if (weekly) daysMask else 0,
+                    dateKey = if (weekly) null else dateKey,
+                    startMinute = start,
+                    durationMinutes = duration,
+                    place = place.trim(),
+                    notes = notes.trim(),
+                    remindBefore = remind,
+                    kind = kind
                 )
+                if (weekly && perDay && selectedDays.size > 1) {
+                    // one entry per distinct hour; the first keeps the edited entry's id
+                    val byTime = selectedDays.groupBy { startOf(it) }.entries.sortedBy { it.key }
+                    onSave(byTime.mapIndexed { i, (minute, days) ->
+                        base.copy(
+                            id = if (i == 0) base.id else 0L,
+                            daysMask = days.fold(0) { acc, d -> acc or (1 shl (d - 1)) },
+                            startMinute = minute
+                        )
+                    })
+                } else onSave(listOf(base))
             }) { Text("حفظ") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
     )
 
     if (showTime) {
-        val state = rememberTimePickerState(initialHour = start / 60, initialMinute = start % 60, is24Hour = false)
+        val cur = timeFor?.let { startOf(it) } ?: start
+        val state = rememberTimePickerState(initialHour = cur / 60, initialMinute = cur % 60, is24Hour = false)
         AlertDialog(
             onDismissRequest = { showTime = false },
-            title = { Text("الساعة كام؟") },
+            title = { Text(timeFor?.let { "الساعة كام يوم ${Reminders.dayName(it)}؟" } ?: "الساعة كام؟") },
             text = { TimePicker(state = state) },
-            confirmButton = { TextButton(onClick = { start = state.hour * 60 + state.minute; showTime = false }) { Text("تمام") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    val v = state.hour * 60 + state.minute
+                    val d = timeFor
+                    if (d == null) start = v else dayStart[d] = v
+                    showTime = false
+                }) { Text("تمام") }
+            },
             dismissButton = { TextButton(onClick = { showTime = false }) { Text("إلغاء") } }
         )
     }
@@ -454,4 +499,49 @@ private fun ScheduleEditor(
             dismissButton = { TextButton(onClick = { showDate = false }) { Text("إلغاء") } }
         ) { DatePicker(state = state) }
     }
+}
+
+/** Tone for reminders, and whether it keeps ringing like an alarm until opened. */
+@Composable
+private fun ReminderSoundDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { com.example.util.AppPrefs(context) }
+    var tone by remember { mutableStateOf(prefs.reminderTone) }
+    var alarm by remember { mutableStateOf(prefs.reminderAlarm) }
+    val toneName = remember(tone) { Reminders.toneName(context, tone) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == android.app.Activity.RESULT_OK) {
+            @Suppress("DEPRECATION")
+            val uri = res.data?.getParcelableExtra<android.net.Uri>(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            tone = uri?.toString().orEmpty()
+            prefs.reminderTone = tone
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("صوت التنبيه") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onClick = {
+                    picker.launch(android.content.Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                        putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_ALL)
+                        putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, "اختار نغمة التنبيه")
+                        putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                        putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                        if (tone.isNotEmpty()) putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, android.net.Uri.parse(tone))
+                    })
+                }, modifier = Modifier.fillMaxWidth()) { Text("النغمة: $toneName") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("يرن زي المنبه")
+                        Text("يفضل يرن لحد ما تفتح التنبيه، وبصوت المنبه حتى لو الموبايل صامت",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    androidx.compose.material3.Switch(checked = alarm, onCheckedChange = { alarm = it; prefs.reminderAlarm = it })
+                }
+                OutlinedButton(onClick = { Reminders.showTest(context) }, modifier = Modifier.fillMaxWidth()) { Text("جرّب التنبيه دلوقتي") }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("تمام") } }
+    )
 }

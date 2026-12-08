@@ -756,12 +756,17 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     val scheduleItems: StateFlow<List<ScheduleItemEntity>> = repository.observeSchedule()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    fun saveSchedule(item: ScheduleItemEntity) {
+    fun saveSchedule(items: List<ScheduleItemEntity>) {
+        if (items.isEmpty()) return
         viewModelScope.launch {
-            val id = repository.saveSchedule(item)
-            val saved = if (item.id == 0L) item.copy(id = id) else item
-            withContext(Dispatchers.IO) { Reminders.schedule(getApplication(), saved) }
-            _snackbarMessages.tryEmit(if (saved.remindBefore > 0) "اتحفظ، وهينبهك قبلها بـ ${saved.remindBefore} دقيقة" else "اتحفظ الموعد")
+            items.forEach { item ->
+                val id = repository.saveSchedule(item)
+                val saved = if (item.id == 0L) item.copy(id = id) else item
+                withContext(Dispatchers.IO) { Reminders.schedule(getApplication(), saved) }
+            }
+            val first = items.first()
+            val what = if (items.size > 1) "اتحفظت ${items.size} مواعيد (كل ساعة لوحدها)" else "اتحفظ الموعد"
+            _snackbarMessages.tryEmit(if (first.remindBefore > 0) "$what، وهينبهك قبلها بـ ${first.remindBefore} دقيقة" else what)
         }
     }
 

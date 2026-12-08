@@ -1,6 +1,10 @@
 package com.example.util
 
 import android.app.AlarmManager
+import android.app.Notification
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.net.Uri
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -22,7 +26,7 @@ import java.util.Calendar
 /** Timetable maths + alarms that show a notification before each appointment. */
 object Reminders {
 
-    private const val CHANNEL = "schedule"
+    private const val CHANNEL_PREFIX = "schedule"
     const val EXTRA_ID = "schedule_id"
 
     private val DAY_NAMES = listOf("الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت")
@@ -94,11 +98,46 @@ object Reminders {
         AppDatabase.getInstance(context).ledgerDao().getAllSchedule().forEach { schedule(context, it) }
     }
 
-    fun show(context: Context, item: ScheduleItemEntity) {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
-            nm.createNotificationChannel(NotificationChannel(CHANNEL, "تنبيهات الجدول", NotificationManager.IMPORTANCE_HIGH))
+    private fun toneUri(tone: String): Uri =
+        if (tone.isEmpty()) RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION) else Uri.parse(tone)
+
+    fun toneName(context: Context, tone: String): String =
+        if (tone.isEmpty()) "نغمة الموبايل الافتراضية"
+        else runCatching { RingtoneManager.getRingtone(context, Uri.parse(tone))?.getTitle(context) }.getOrNull() ?: "نغمة مختارة"
+
+    /**
+     * A channel's sound can't change after it is created, so each tone/alarm choice gets its own
+     * channel and the old ones are removed.
+     */
+    private fun channelFor(context: Context): Pair<String, Boolean> {
+        val prefs = AppPrefs(context)
+        val tone = prefs.reminderTone
+        val alarm = prefs.reminderAlarm
+        val id = "${CHANNEL_PREFIX}_${(tone + alarm).hashCode().toUInt()}"
+        if (Build.VERSION.SDK_INT >= 26) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (nm.getNotificationChannel(id) == null) {
+                nm.notificationChannels.filter { it.id.startsWith(CHANNEL_PREFIX) && it.id != id }.forEach { nm.deleteNotificationChannel(it.id) }
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(if (alarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                nm.createNotificationChannel(NotificationChannel(id, "تنبيهات الجدول", NotificationManager.IMPORTANCE_HIGH).apply {
+                    setSound(toneUri(tone), attrs)
+                    enableVibration(true)
+                    if (alarm) setBypassDnd(true)
+                })
+            }
         }
+        return id to alarm
+    }
+
+    fun showTest(context: Context) {
+        show(context, ScheduleItemEntity(id = 999_999L, title = "تجربة التنبيه", startMinute = 17 * 60, remindBefore = 30))
+    }
+
+    fun show(context: Context, item: ScheduleItemEntity) {
+        val (channel, alarm) = channelFor(context)
         val open = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -107,7 +146,8 @@ object Reminders {
             append("الساعة ${timeLabel(item.startMinute)}")
             if (item.place.isNotBlank()) append(" • ${item.place}")
         }
-        val n = NotificationCompat.Builder(context, CHANNEL)
+        val n = NotificationCompat.Builder(context, channel)
+            .setSound(toneUri(AppPrefs(context).reminderTone), if (alarm) android.media.AudioManager.STREAM_ALARM else android.media.AudioManager.STREAM_NOTIFICATION)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("${item.title} بعد ${item.remindBefore} دقيقة")
             .setContentText(text)
@@ -117,6 +157,7 @@ object Reminders {
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
+        if (alarm) n.flags = n.flags or Notification.FLAG_INSISTENT
         runCatching { NotificationManagerCompat.from(context).notify(item.id.toInt(), n) }
     }
 }
