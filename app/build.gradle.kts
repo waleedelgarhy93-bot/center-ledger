@@ -64,13 +64,19 @@ android {
     }
   }
 
+  // The owner's personal copy has always been signed with key #5 (H:\\...\\5- مفتاح توقيع لوبيتال سنتر),
+  // the sold copy with the store key: never swap them, or updates stop installing over the old app.
+  productFlavors.getByName("personal").signingConfig = signingConfigs.getByName("debugConfig")
+  productFlavors.getByName("commercial").signingConfig =
+    signingConfigs.findByName("release") ?: signingConfigs.getByName("debugConfig")
+
   buildTypes {
     release {
       isCrunchPngs = false
       // Shrink + obfuscate: harder to read and patch
       isMinifyEnabled = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debugConfig")
+      // signed per edition (see below): personal = key #5 (debug.keystore), commercial = store key #3
     }
     debug {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
