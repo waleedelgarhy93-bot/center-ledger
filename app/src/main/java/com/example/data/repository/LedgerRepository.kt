@@ -10,6 +10,8 @@ import com.example.data.model.ExpenseEntity
 import com.example.data.model.ScheduleItemEntity
 import com.example.data.model.BankQuestionEntity
 import com.example.data.model.CustomFormulaEntity
+import com.example.data.model.ExamEntity
+import com.example.data.model.ExamResultEntity
 import com.example.data.model.GradeStageEntity
 import com.example.data.model.MonthlyRecordEntity
 import com.example.data.model.SessionEntry
@@ -525,7 +527,7 @@ class LedgerRepository(
     // --- Backup & Restore (Local JSON) ---
     suspend fun exportBackupJson(): String {
         val payload = BackupPayload(
-            version = 4,
+            version = 5,
             exportedAtMillis = System.currentTimeMillis(),
             centers = dao.getAllCenters(),
             gradeStages = dao.getAllGradeStages(),
@@ -537,7 +539,9 @@ class LedgerRepository(
             expenses = dao.getAllExpenses(),
             schedule = dao.getAllSchedule(),
             bankQuestions = dao.getAllBankQuestions(),
-            customFormulas = dao.getAllCustomFormulas()
+            customFormulas = dao.getAllCustomFormulas(),
+            exams = dao.getAllExams(),
+            examResults = dao.getAllExamResults()
         )
         return backupAdapter.toJson(payload)
     }
@@ -549,6 +553,8 @@ class LedgerRepository(
     suspend fun restoreBackup(payload: BackupPayload) {
         database.withTransaction {
             // Clear in reverse FK order
+            dao.clearExamResults()
+            dao.clearExams()
             dao.clearAttendance()
             dao.clearSessions()
             dao.clearExpenses()
@@ -573,6 +579,82 @@ class LedgerRepository(
             dao.insertScheduleList(payload.schedule)
             dao.insertBankQuestions(payload.bankQuestions)
             dao.insertCustomFormulas(payload.customFormulas)
+            dao.insertExams(payload.exams)
+            dao.insertExamResults(payload.examResults)
+        }
+    }
+
+    // --- Exams ---
+    fun observeExams(groupId: Long): Flow<List<ExamEntity>> = dao.observeExams(groupId)
+    fun observeExamResults(groupId: Long): Flow<List<ExamResultEntity>> = dao.observeExamResultsForGroup(groupId)
+    suspend fun saveExam(exam: ExamEntity): Long = dao.upsertExam(exam)
+    suspend fun deleteExam(exam: ExamEntity) = dao.deleteExam(exam)
+
+    /** [state] null = clear the mark for this student. */
+    suspend fun setExamResult(examId: Long, studentId: Long, state: String?, score: Double?) {
+        database.withTransaction {
+            if (state == null) { dao.deleteExamResult(examId, studentId); return@withTransaction }
+            val old = dao.getExamResult(examId, studentId)
+            dao.upsertExamResult(
+                ExamResultEntity(id = old?.id ?: 0L, examId = examId, studentId = studentId, state = state,
+                    score = if (state == "ABSENT") null else score)
+            )
+        }
+    }
+
+    /** Unpaid records of a group in one month (the month's records are created first). */
+    suspend fun unpaidInMonth(groupId: Long, monthYear: String): List<MonthlyRecordEntity> {
+        ensureMonthlyRecordsForActiveStudents(monthYear)
+        return dao.getUnpaidRecords(groupId, monthYear)
+    }
+
+    /**
+     * Wipes a group's history. [monthYear] = null means every month.
+     * Payments: the month records are removed (they come back unpaid when the month is opened).
+     */
+    suspend fun resetGroup(groupId: Long, monthYear: String?, attendance: Boolean, payments: Boolean, exams: Boolean) {
+        val prefix = monthYear.orEmpty()
+        database.withTransaction {
+            if (attendance) {
+                dao.deleteGroupAttendance(groupId, prefix)
+                dao.deleteGroupSessions(groupId, prefix)
+            }
+            if (payments) dao.deleteGroupRecords(groupId, prefix)
+            if (exams && monthYear == null) dao.deleteGroupExams(groupId)
+        }
+    }
+
+    /** Next school year, way 1: the same group gets a new name / stage. */
+    suspend fun promoteGroup(group: StudyGroupEntity, newName: String, newStageId: Long, wipeHistory: Boolean) {
+        database.withTransaction {
+            dao.updateStudyGroup(group.copy(groupName = newName, gradeStageId = newStageId))
+            if (wipeHistory) resetGroup(group.id, null, attendance = true, payments = true, exams = true)
+        }
+    }
+
+    /** Next school year, way 2: move students into another (fixed) group, with their history. */
+    suspend fun moveStudents(studentIds: List<Long>, fromGroupId: Long, toGroupId: Long, currentMonthYear: String): Int {
+        return database.withTransaction {
+            val target = dao.getStudyGroupById(toGroupId) ?: return@withTransaction 0
+            var n = 0
+            for (id in studentIds) {
+                val st = dao.getStudentById(id) ?: continue
+                if (st.groupId != fromGroupId) continue
+                val moved = st.copy(groupId = toGroupId)
+                dao.updateStudent(moved)
+                dao.moveStudentRecords(id, toGroupId)
+                dao.moveStudentAttendance(id, toGroupId)
+                dao.getMonthlyRecord(id, currentMonthYear)?.let { r ->
+                    if (!r.isPaid) dao.updateMonthlyRecord(
+                        r.copy(
+                            expectedAmount = (target.monthlyFee - st.siblingDiscountAmount).coerceAtLeast(0.0),
+                            sessionStatuses = resizeSessions(r.sessionStatuses, target.sessionsPerMonth)
+                        )
+                    )
+                }
+                n++
+            }
+            n
         }
     }
 

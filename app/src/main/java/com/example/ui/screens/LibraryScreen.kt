@@ -67,6 +67,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -198,48 +199,48 @@ private fun FormulasTab(
         uri?.let { onExport(it, grade.id, exportUnit) }
     }
 
-    LazyColumn(
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 40.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = query, onValueChange = { query = it }, singleLine = true,
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    placeholder = { Text("دوّر على قانون…") },
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(6.dp))
-                OutlinedButton(onClick = { exportUnit = null; pdf.launch("قوانين ${grade.name}.pdf") }) {
-                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp)); Text("الصف كله")
-                }
-            }
-        }
-        grade.units.forEach { unit ->
+    val context = LocalContext.current
+    val units = remember(grade, customs, query) {
+        grade.units.mapNotNull { unit ->
             val list = mergedFormulas(grade, unit.id, customs).filter { (f, _) ->
                 query.isBlank() || ArabicSearch.matches("${f.title} ${f.note} ${unit.name}", query) || f.body.contains(query.trim())
             }
-            if (list.isEmpty() && query.isNotBlank()) return@forEach
-            item(key = "u_${unit.id}") {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
-                    Text(unit.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { exportUnit = unit.id; pdf.launch("قوانين ${grade.short} - ${unit.name}.pdf") }) {
-                        Icon(Icons.Default.PictureAsPdf, contentDescription = "PDF للوحدة")
-                    }
-                    IconButton(onClick = { editing = Triple(unit.id, null, null) }) { Icon(Icons.Default.Add, contentDescription = "إضافة قانون") }
-                }
-            }
-            itemsIndexed(list, key = { _, p -> p.first.key }) { i, (f, c) ->
-                FormulaCard(i + 1, f, c != null) { editing = Triple(unit.id, f, c) }
+            if (list.isEmpty() && query.isNotBlank()) null
+            else com.example.ui.components.MathUnitView(unit.id, unit.name, list.map { (f, c) -> f to (c != null) })
+        }
+    }
+    fun printUnits(only: String?) {
+        val chosen = units.filter { only == null || it.id == only }
+        val title = if (only == null) "قوانين ${grade.name}" else "${grade.short} – ${chosen.firstOrNull()?.name.orEmpty()}"
+        com.example.ui.components.MathPrinter.print(context, title, title, com.example.util.AppPrefs(context).teacherName, chosen)
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+            OutlinedTextField(
+                value = query, onValueChange = { query = it }, singleLine = true,
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                placeholder = { Text("دوّر على قانون…") },
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(6.dp))
+            OutlinedButton(onClick = { printUnits(null) }) {
+                Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp)); Text("الصف كله")
             }
         }
-        item {
-            Text("القوانين دي متكتبة على ترتيب مذكراتك. لو فيه قانون محتاج تعديل دوس عليه وعدّله، ولو ناقص حاجة دوس + جنب الوحدة.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 12.dp))
+        val lookup = remember(grade, customs) {
+            grade.units.associate { u -> u.id to mergedFormulas(grade, u.id, customs).associateBy { it.first.key } }
         }
+        com.example.ui.components.MathFormulasView(
+            units = units,
+            footer = "القوانين دي متكتبة على ترتيب مذكراتك. لو فيه قانون محتاج تعديل دوس عليه وعدّله، ولو ناقص حاجة دوس + جنب الوحدة. " +
+                "وعلشان تطلع PDF دوس ⎙ واختار \"حفظ بتنسيق PDF\".",
+            emptyText = "مفيش قانون بالكلمة دي",
+            onEdit = { unitId, key -> lookup[unitId]?.get(key)?.let { (f, c) -> editing = Triple(unitId, f, c) } },
+            onAdd = { unitId -> editing = Triple(unitId, null, null) },
+            onPdf = { unitId -> printUnits(unitId) },
+            modifier = Modifier.fillMaxWidth().weight(1f)
+        )
     }
 
     editing?.let { (unitId, f, c) ->
@@ -321,6 +322,16 @@ private fun FormulaEditor(
                 }
                 Text("رموز تنسخها: ² ³ √ ∛ π θ ≤ ≥ ≠ ± × ÷ ∞ Σ ∫ ⇒ ⇔ ∈ ∪ ∩ ∅ ‖ ′ ₁ ₂ ⁿ",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("وتقدر تكتب بلاتكس كمان، مثلاً: \\frac{a}{b}  أو  \\sqrt{x}  أو  x^{2}",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (body.isNotBlank()) {
+                    Text("شكله هيبقى كده:", style = MaterialTheme.typography.labelMedium)
+                    com.example.ui.components.MathFormulasView(
+                        units = listOf(com.example.ui.components.MathUnitView("", "", listOf(Formula("preview", title.ifBlank { "…" }, body, note) to false))),
+                        footer = "", emptyText = "", onEdit = { _, _ -> }, onAdd = {}, onPdf = {}, bare = true,
+                        modifier = Modifier.fillMaxWidth().height(150.dp)
+                    )
+                }
                 OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("ملاحظة (اختياري)") }, modifier = Modifier.fillMaxWidth())
                 if (onRestore != null) TextButton(onClick = onRestore) { Text("رجّع القانون الأصلي") }
                 if (onDelete != null) TextButton(onClick = onDelete) {

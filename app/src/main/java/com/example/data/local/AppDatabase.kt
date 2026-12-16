@@ -14,6 +14,8 @@ import com.example.data.model.ExpenseEntity
 import com.example.data.model.ScheduleItemEntity
 import com.example.data.model.BankQuestionEntity
 import com.example.data.model.CustomFormulaEntity
+import com.example.data.model.ExamEntity
+import com.example.data.model.ExamResultEntity
 import com.example.data.model.GradeStageEntity
 import com.example.data.model.MonthlyRecordEntity
 import com.example.data.model.StudentEntity
@@ -31,9 +33,11 @@ import com.example.data.model.StudyGroupEntity
         ExpenseEntity::class,
         ScheduleItemEntity::class,
         BankQuestionEntity::class,
-        CustomFormulaEntity::class
+        CustomFormulaEntity::class,
+        ExamEntity::class,
+        ExamResultEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -65,8 +69,28 @@ abstract class AppDatabase : RoomDatabase() {
                         prepopulateDefaults(db)
                     }
                 })
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
+        }
+
+        /** v5: exams and their results (old data is kept as is). */
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `exams` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `groupId` INTEGER NOT NULL, " +
+                        "`title` TEXT NOT NULL, `dateMillis` INTEGER NOT NULL, `fullMark` REAL NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                        "FOREIGN KEY(`groupId`) REFERENCES `study_groups`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_exams_groupId` ON `exams` (`groupId`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `exam_results` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `examId` INTEGER NOT NULL, " +
+                        "`studentId` INTEGER NOT NULL, `state` TEXT NOT NULL, `score` REAL, " +
+                        "FOREIGN KEY(`examId`) REFERENCES `exams`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , " +
+                        "FOREIGN KEY(`studentId`) REFERENCES `students`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_exam_results_examId_studentId` ON `exam_results` (`examId`, `studentId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_exam_results_studentId` ON `exam_results` (`studentId`)")
+            }
         }
 
         /** v4: timetable, question bank, teacher's own formulas (old data is kept as is). */

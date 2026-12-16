@@ -13,6 +13,8 @@ import com.example.data.model.ExpenseEntity
 import com.example.data.model.ScheduleItemEntity
 import com.example.data.model.BankQuestionEntity
 import com.example.data.model.CustomFormulaEntity
+import com.example.data.model.ExamEntity
+import com.example.data.model.ExamResultEntity
 import com.example.data.model.GradeStageEntity
 import com.example.data.model.MonthlyRecordEntity
 import com.example.data.model.StudentEntity
@@ -279,4 +281,69 @@ interface LedgerDao {
 
     @Query("DELETE FROM custom_formulas")
     suspend fun clearCustomFormulas()
+
+    // --- Exams ---
+    @Query("SELECT * FROM exams WHERE groupId = :groupId ORDER BY createdAt DESC")
+    fun observeExams(groupId: Long): Flow<List<ExamEntity>>
+
+    @Query("SELECT r.* FROM exam_results r JOIN exams e ON e.id = r.examId WHERE e.groupId = :groupId")
+    fun observeExamResultsForGroup(groupId: Long): Flow<List<ExamResultEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertExam(exam: ExamEntity): Long
+
+    @Delete
+    suspend fun deleteExam(exam: ExamEntity)
+
+    @Query("SELECT * FROM exam_results WHERE examId = :examId AND studentId = :studentId LIMIT 1")
+    suspend fun getExamResult(examId: Long, studentId: Long): ExamResultEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertExamResult(r: ExamResultEntity)
+
+    @Query("DELETE FROM exam_results WHERE examId = :examId AND studentId = :studentId")
+    suspend fun deleteExamResult(examId: Long, studentId: Long)
+
+    @Query("SELECT * FROM exams ORDER BY id ASC")
+    suspend fun getAllExams(): List<ExamEntity>
+
+    @Query("SELECT * FROM exam_results ORDER BY id ASC")
+    suspend fun getAllExamResults(): List<ExamResultEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExams(list: List<ExamEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExamResults(list: List<ExamResultEntity>)
+
+    @Query("DELETE FROM exam_results")
+    suspend fun clearExamResults()
+
+    @Query("DELETE FROM exams")
+    suspend fun clearExams()
+
+    // --- Reset / move a group ---
+    @Query("SELECT * FROM monthly_records WHERE groupId = :groupId AND isPaid = 0 AND monthYear = :monthYear")
+    suspend fun getUnpaidRecords(groupId: Long, monthYear: String): List<MonthlyRecordEntity>
+
+    @Query("DELETE FROM attendance WHERE groupId = :groupId AND dateKey LIKE :prefix || '%'")
+    suspend fun deleteGroupAttendance(groupId: Long, prefix: String)
+
+    @Query("DELETE FROM class_sessions WHERE groupId = :groupId AND sessionKey LIKE :prefix || '%'")
+    suspend fun deleteGroupSessions(groupId: Long, prefix: String)
+
+    @Query("DELETE FROM monthly_records WHERE groupId = :groupId AND monthYear LIKE :prefix || '%'")
+    suspend fun deleteGroupRecords(groupId: Long, prefix: String)
+
+    @Query("DELETE FROM exams WHERE groupId = :groupId")
+    suspend fun deleteGroupExams(groupId: Long)
+
+    @Query("UPDATE monthly_records SET groupId = :to WHERE studentId = :studentId")
+    suspend fun moveStudentRecords(studentId: Long, to: Long)
+
+    @Query("UPDATE attendance SET groupId = :to WHERE studentId = :studentId")
+    suspend fun moveStudentAttendance(studentId: Long, to: Long)
+
+    @Query("DELETE FROM exam_results WHERE studentId = :studentId AND examId IN (SELECT id FROM exams WHERE groupId = :groupId)")
+    suspend fun deleteStudentExamResultsInGroup(studentId: Long, groupId: Long)
 }

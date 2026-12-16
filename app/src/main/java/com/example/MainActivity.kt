@@ -73,6 +73,8 @@ private object Routes {
     const val ACTIVATION = "activation"
     const val SCHEDULE = "schedule"
     const val LIBRARY = "library"
+    const val EXAMS = "exams/{groupId}"
+    fun exams(groupId: Long) = "exams/$groupId"
 
     fun groupDetail(groupId: Long) = "group/$groupId"
     fun studentForm(groupId: Long, studentId: Long? = null): String =
@@ -381,7 +383,37 @@ private fun CenterLedgerApp(
                 onUnlockSession = viewModel::unlockSession,
                 onOpenSession = viewModel::openSession,
                 onDeleteSession = viewModel::deleteSession,
-                onVoiceUnavailable = { viewModel.emitMessage(voiceUnavailableText) }
+                onVoiceUnavailable = { viewModel.emitMessage(voiceUnavailableText) },
+                allGroups = dashboardState.allGroups,
+                teacher = teacherName,
+                onOpenExams = { navController.navigate(Routes.exams(groupId)) },
+                loadUnpaid = { m -> viewModel.unpaidInMonth(groupId, m) },
+                onResetGroup = { all, att, pay, ex ->
+                    viewModel.resetGroup(groupId, if (all) null else groupDetailState.selectedMonth, att, pay, ex)
+                },
+                onPromoteGroup = { name, stage, wipe -> groupDetailState.group?.let { viewModel.promoteGroup(it, name, stage, wipe) } },
+                onMoveStudents = { ids, target -> viewModel.moveStudents(ids, groupId, target.group.id, target.group.groupName) }
+            )
+        }
+
+        composable(
+            route = Routes.EXAMS,
+            arguments = listOf(navArgument("groupId") { type = NavType.LongType })
+        ) { backStackEntry ->
+            val groupId = backStackEntry.arguments?.getLong("groupId") ?: 0L
+            val exams by remember(groupId) { viewModel.exams(groupId) }.collectAsStateWithLifecycle(emptyList())
+            val results by remember(groupId) { viewModel.examResults(groupId) }.collectAsStateWithLifecycle(emptyList())
+            com.example.ui.screens.ExamsScreen(
+                groupName = groupDetailState.group?.groupName.orEmpty(),
+                students = groupDetailState.exportRows.map { it.student },
+                exams = exams,
+                results = results,
+                teacher = teacherName,
+                onBack = { navController.popBackStack() },
+                onSaveExam = { e, done -> viewModel.saveExam(e, done) },
+                onDeleteExam = viewModel::deleteExam,
+                onSetResult = viewModel::setExamResult,
+                groupId = groupId
             )
         }
 

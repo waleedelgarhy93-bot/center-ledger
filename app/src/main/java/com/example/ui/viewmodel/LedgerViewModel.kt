@@ -14,6 +14,8 @@ import com.example.data.model.ExpenseEntity
 import com.example.data.model.ScheduleItemEntity
 import com.example.data.model.BankQuestionEntity
 import com.example.data.model.CustomFormulaEntity
+import com.example.data.model.ExamEntity
+import com.example.data.model.ExamResultEntity
 import com.example.math.ExamBuilder
 import com.example.math.ExamSpec
 import com.example.math.FormulaLibrary
@@ -1102,6 +1104,55 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             repository.deleteStudyGroup(group)
             _snackbarMessages.tryEmit("تم حذف المجموعة")
+        }
+    }
+
+    // --- Exams ---
+    fun exams(groupId: Long): kotlinx.coroutines.flow.Flow<List<ExamEntity>> = repository.observeExams(groupId)
+    fun examResults(groupId: Long): kotlinx.coroutines.flow.Flow<List<ExamResultEntity>> = repository.observeExamResults(groupId)
+
+    fun saveExam(exam: ExamEntity, onSaved: (Long) -> Unit = {}) {
+        viewModelScope.launch {
+            val id = repository.saveExam(exam)
+            onSaved(if (exam.id != 0L) exam.id else id)
+        }
+    }
+
+    fun deleteExam(exam: ExamEntity) {
+        viewModelScope.launch {
+            repository.deleteExam(exam)
+            _snackbarMessages.tryEmit("اتمسح \"${exam.title}\"")
+        }
+    }
+
+    fun setExamResult(examId: Long, studentId: Long, state: String?, score: Double?) {
+        viewModelScope.launch { repository.setExamResult(examId, studentId, state, score) }
+    }
+
+    /** Unpaid students of [groupId] in [month]. */
+    suspend fun unpaidInMonth(groupId: Long, month: MonthYear): List<MonthlyRecordEntity> =
+        repository.unpaidInMonth(groupId, month.toStorageKey())
+
+    fun resetGroup(groupId: Long, month: MonthYear?, attendance: Boolean, payments: Boolean, exams: Boolean) {
+        viewModelScope.launch {
+            repository.resetGroup(groupId, month?.toStorageKey(), attendance, payments, exams)
+            repository.ensureMonthlyRecordsForActiveStudents(_selectedMonth.value.toStorageKey())
+            _snackbarMessages.tryEmit(if (month == null) "اتصفّرت المجموعة" else "اتصفّر شهر ${month.toArabicDisplay()}")
+        }
+    }
+
+    fun promoteGroup(group: StudyGroupEntity, newName: String, newStageId: Long, wipeHistory: Boolean) {
+        viewModelScope.launch {
+            repository.promoteGroup(group, newName, newStageId, wipeHistory)
+            repository.ensureMonthlyRecordsForActiveStudents(_selectedMonth.value.toStorageKey())
+            _snackbarMessages.tryEmit("المجموعة بقت \"$newName\"")
+        }
+    }
+
+    fun moveStudents(studentIds: List<Long>, fromGroupId: Long, toGroupId: Long, toName: String) {
+        viewModelScope.launch {
+            val n = repository.moveStudents(studentIds, fromGroupId, toGroupId, _selectedMonth.value.toStorageKey())
+            _snackbarMessages.tryEmit("اتنقل $n طالب لمجموعة \"$toName\"")
         }
     }
 

@@ -47,6 +47,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Upgrade
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -152,8 +156,18 @@ fun GroupDetailScreen(
     onUnlockSession: () -> Unit,
     onOpenSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
-    onVoiceUnavailable: () -> Unit
+    onVoiceUnavailable: () -> Unit,
+    allGroups: List<com.example.ui.viewmodel.GroupSummaryUi> = emptyList(),
+    teacher: String = "",
+    onOpenExams: () -> Unit = {},
+    loadUnpaid: suspend (com.example.util.MonthYear) -> List<com.example.data.model.MonthlyRecordEntity> = { emptyList() },
+    onResetGroup: (allMonths: Boolean, attendance: Boolean, payments: Boolean, exams: Boolean) -> Unit = { _, _, _, _ -> },
+    onPromoteGroup: (String, Long, Boolean) -> Unit = { _, _, _ -> },
+    onMoveStudents: (List<Long>, com.example.ui.viewmodel.GroupSummaryUi) -> Unit = { _, _ -> }
 ) {
+    var showLate by remember { mutableStateOf(false) }
+    var showReset by remember { mutableStateOf(false) }
+    var showNextYear by remember { mutableStateOf(false) }
     var confirmSave by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var deletingSessionKey by remember { mutableStateOf<String?>(null) }
@@ -248,6 +262,16 @@ fun GroupDetailScreen(
                                     leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
                                     onClick = { showMenu = false; showHistory = true }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("الامتحانات") },
+                                    leadingIcon = { Icon(Icons.Default.Quiz, contentDescription = null) },
+                                    onClick = { showMenu = false; onOpenExams() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("تنبيه المتأخرين في الدفع (واتساب)") },
+                                    leadingIcon = { Icon(Icons.Default.NotificationsActive, contentDescription = null) },
+                                    onClick = { showMenu = false; showLate = true }
+                                )
                                 HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("استيراد أسماء من Excel") },
@@ -277,6 +301,16 @@ fun GroupDetailScreen(
                                     onClick = { showMenu = false; pdfLauncher.launch("$exportName.pdf") }
                                 )
                                 HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("نقل للسنة الجاية") },
+                                    leadingIcon = { Icon(Icons.Default.Upgrade, contentDescription = null) },
+                                    onClick = { showMenu = false; showNextYear = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("تصفير الحضور والدفع") },
+                                    leadingIcon = { Icon(Icons.Default.RestartAlt, contentDescription = null) },
+                                    onClick = { showMenu = false; showReset = true }
+                                )
                                 DropdownMenuItem(
                                     text = { Text("حذف المجموعة", color = MaterialTheme.colorScheme.error) },
                                     leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
@@ -674,6 +708,33 @@ fun GroupDetailScreen(
     }
 
     // Edit Current Group Dialog
+    val activeStudents = state.exportRows.map { it.student }
+    if (showLate && group != null) {
+        LatePaymentsDialog(
+            students = activeStudents,
+            startMonth = state.selectedMonth.previous(),
+            teacher = teacher,
+            loadUnpaid = loadUnpaid,
+            onEditStudent = { showLate = false; onEditStudent(it) },
+            onDismiss = { showLate = false }
+        )
+    }
+    if (showReset && group != null) {
+        ResetGroupDialog(group.groupName, state.selectedMonth, onDismiss = { showReset = false }) { all, att, pay, ex ->
+            showReset = false; onResetGroup(all, att, pay, ex)
+        }
+    }
+    if (showNextYear && group != null) {
+        NextYearDialog(
+            group = group, stages = stages,
+            otherGroups = allGroups.filter { it.group.id != group.id },
+            students = activeStudents,
+            onDismiss = { showNextYear = false },
+            onPromote = { n, s, w -> showNextYear = false; onPromoteGroup(n, s, w) },
+            onMove = { ids, t -> showNextYear = false; onMoveStudents(ids, t) }
+        )
+    }
+
     if (showEditGroupDialog && group != null) {
         AddEditGroupDialog(
             centers = centers,

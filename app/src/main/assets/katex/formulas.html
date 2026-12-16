@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html dir="rtl" lang="ar">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=4">
+<link rel="stylesheet" href="katex.min.css">
+<script src="katex.min.js"></script>
+<style>
+  :root { --bg:#fff; --card:#fff; --soft:#f1f3f7; --text:#1b1d22; --muted:#5d6472; --line:#dfe3ea; --primary:#2c5bd6; --tag:#7a4cc2; }
+  html, body { margin:0; padding:0; background:var(--bg); color:var(--text); font-family: sans-serif; -webkit-tap-highlight-color: transparent; }
+  #list { padding: 4px 14px 40px; max-width: 720px; margin: 0 auto; }
+  .unit { display:flex; align-items:center; gap:4px; margin: 18px 0 8px; }
+  .unit h2 { flex:1; margin:0; font-size:17px; color:var(--primary); }
+  .btn { border:none; background:transparent; color:var(--primary); font-size:20px; width:40px; height:40px; border-radius:20px; }
+  .btn:active { background:var(--soft); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px; margin-bottom:8px; }
+  .card:active { background:var(--soft); }
+  .head { display:flex; align-items:center; gap:8px; font-weight:bold; font-size:15px; }
+  .head .t { flex:1; }
+  .tag { font-size:11px; color:var(--tag); font-weight:normal; }
+  .math { background:var(--soft); border-radius:10px; padding:6px 8px; margin-top:8px; overflow-x:auto; overflow-y:hidden; }
+  .math .ln { direction:ltr; text-align:center; padding:4px 0; }
+  .math .ar { direction:rtl; text-align:center; padding:6px 2px; font-size:16px; line-height:1.7; }
+  .math .katex-display { margin: 0.25em 0; }
+  .katex { font-size: 1.18em; }
+  .katex .text { font-family: sans-serif; }
+  .note { font-size:13px; color:var(--muted); margin-top:6px; line-height:1.6; }
+  h1 { font-size:20px; margin:10px 0 2px; text-align:center; }
+  @media print { .card { break-inside: avoid; } body { background:#fff; } }
+  .empty, .foot { color:var(--muted); font-size:13px; line-height:1.7; margin-top:14px; }
+</style>
+</head>
+<body>
+<div id="list"></div>
+<script>
+  function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function show(data) {
+    const r = document.documentElement.style;
+    for (const k in (data.colors || {})) r.setProperty('--' + k, data.colors[k]);
+    const list = document.getElementById('list');
+    const keepY = data.keepScroll ? window.scrollY : 0;
+    list.innerHTML = '';
+    const fits = [];
+    if (data.title) { const t = el('h1', null, data.title); list.appendChild(t); }
+    if (data.subtitle) list.appendChild(el('div', 'note', data.subtitle));
+    if (!data.units.length) list.appendChild(el('div', 'empty', data.emptyText || ''));
+    for (const u of data.units) {
+      if (data.bare && !u.name) { /* preview: no unit header */ } else {
+      const h = el('div', 'unit');
+      h.appendChild(el('h2', null, u.name));
+      const pdf = el('button', 'btn', '⎙'); pdf.title = 'PDF'; pdf.onclick = () => Android.pdf(u.id);
+      const add = el('button', 'btn', '+'); add.title = 'إضافة قانون'; add.onclick = () => Android.add(u.id);
+      if (!data.print) { h.appendChild(pdf); h.appendChild(add); }
+      list.appendChild(h);
+      }
+      u.items.forEach((f, i) => {
+        const c = el('div', 'card');
+        if (!data.bare && !data.print) c.onclick = () => Android.edit(u.id, f.key);
+        const head = el('div', 'head');
+        head.appendChild(el('span', 't', (i + 1) + '. ' + f.title));
+        if (f.edited) head.appendChild(el('span', 'tag', 'معدّل'));
+        c.appendChild(head);
+        const m = el('div', 'math');
+        for (const ln of f.lines) {
+          if (ln.tex != null) {
+            const d = el('div', 'ln');
+            try { katex.render(ln.tex, d, { displayMode: true, throwOnError: true, strict: 'ignore' }); fits.push(d); }
+            catch (e) { d.textContent = ln.raw || ln.tex; }
+            m.appendChild(d);
+          } else m.appendChild(el('div', 'ar', ln.text));
+        }
+        c.appendChild(m);
+        if (f.note) c.appendChild(el('div', 'note', f.note));
+        list.appendChild(c);
+      });
+    }
+    if (data.footer) list.appendChild(el('div', 'foot', data.footer));
+    // a line wider than the screen gets a little smaller (down to 65%), the rest scrolls sideways
+    for (const d of fits) {
+      const w = d.parentElement.clientWidth - 16, sw = d.scrollWidth;
+      if (sw > w && w > 0) d.style.fontSize = Math.max(0.55, w / sw) + 'em';
+    }
+    window.scrollTo(0, keepY);
+  }
+  if (window.Android && Android.ready) Android.ready();
+  else document.addEventListener('DOMContentLoaded', () => { if (window.Android) Android.ready(); });
+</script>
+</body>
+</html>

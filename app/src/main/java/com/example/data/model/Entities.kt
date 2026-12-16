@@ -255,9 +255,45 @@ data class CustomFormulaEntity(
     val hidden: Boolean = false
 )
 
+/** An exam the teacher gives a group (no fixed date needed): "الامتحان الأول", "امتحان الوحدة الأولى"... */
+@JsonClass(generateAdapter = true)
+@Entity(
+    tableName = "exams",
+    foreignKeys = [ForeignKey(entity = StudyGroupEntity::class, parentColumns = ["id"], childColumns = ["groupId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index(value = ["groupId"])]
+)
+data class ExamEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val groupId: Long,
+    val title: String,
+    /** When it was given (optional, 0 = not set). */
+    val dateMillis: Long = 0L,
+    /** Full mark; 0 = attendance only, no marks. */
+    val fullMark: Double = 0.0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/** One student in one exam. [state] PRESENT or ABSENT; [score] only when the exam has marks. */
+@JsonClass(generateAdapter = true)
+@Entity(
+    tableName = "exam_results",
+    foreignKeys = [
+        ForeignKey(entity = ExamEntity::class, parentColumns = ["id"], childColumns = ["examId"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(entity = StudentEntity::class, parentColumns = ["id"], childColumns = ["studentId"], onDelete = ForeignKey.CASCADE)
+    ],
+    indices = [Index(value = ["examId", "studentId"], unique = true), Index(value = ["studentId"])]
+)
+data class ExamResultEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val examId: Long,
+    val studentId: Long,
+    val state: String,
+    val score: Double? = null
+)
+
 @JsonClass(generateAdapter = true)
 data class BackupPayload(
-    val version: Int = 4,
+    val version: Int = 5,
     val exportedAtMillis: Long = System.currentTimeMillis(),
     val centers: List<CenterEntity>,
     val gradeStages: List<GradeStageEntity>,
@@ -269,5 +305,7 @@ data class BackupPayload(
     val expenses: List<ExpenseEntity> = emptyList(),
     val schedule: List<ScheduleItemEntity> = emptyList(),
     val bankQuestions: List<BankQuestionEntity> = emptyList(),
-    val customFormulas: List<CustomFormulaEntity> = emptyList()
+    val customFormulas: List<CustomFormulaEntity> = emptyList(),
+    val exams: List<ExamEntity> = emptyList(),
+    val examResults: List<ExamResultEntity> = emptyList()
 )
