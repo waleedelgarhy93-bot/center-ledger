@@ -107,8 +107,13 @@ fun ScheduleScreen(
     onNavigateBack: () -> Unit,
     onSave: (List<ScheduleItemEntity>) -> Unit,
     onDelete: (ScheduleItemEntity) -> Unit,
-    onOpenGroup: (Long) -> Unit
+    onOpenGroup: (Long) -> Unit,
+    teacher: String = "",
+    onMessage: (String) -> Unit = {}
 ) {
+    var asTable by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
+    /** Group chosen from "groups without a time", to fill the editor. */
+    var presetGroup by remember { mutableStateOf<GroupSummaryUi?>(null) }
     val context = LocalContext.current
     var showSound by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) } // 0 all, 1 personal, 2 groups
@@ -149,7 +154,7 @@ fun ScheduleScreen(
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = { editing = null; showEditor = true; if (!notifGranted && Build.VERSION.SDK_INT >= 33) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                onClick = { editing = null; presetGroup = null; showEditor = true; if (!notifGranted && Build.VERSION.SDK_INT >= 33) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
                 text = { Text("موعد جديد") }
             )
@@ -161,6 +166,12 @@ fun ScheduleScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = asTable, onClick = { asTable = true }, label = { Text("جدول ملوّن") })
+                        FilterChip(selected = !asTable, onClick = { asTable = false }, label = { Text("قايمة بالأيام") })
+                    }
+                }
                 item {
                     TabRow(selectedTabIndex = tab) {
                         Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("الكل") })
@@ -196,7 +207,24 @@ fun ScheduleScreen(
                         }
                     }
                 }
-                WEEK_ORDER.forEachIndexed { i, dow ->
+                if (asTable) {
+                    item(key = "table") {
+                        TimetableGrid(shown, groups, weekStart, WEEK_ORDER, teacher, onClick = { selected = it }, onMessage = onMessage)
+                    }
+                    val noTime = groups.filter { g -> items.none { it.groupId == g.group.id } }
+                    if (noTime.isNotEmpty() && tab != 1) item(key = "no_time") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("مجموعات لسه مش في الجدول. دوس عليها وحدد معادها:", style = MaterialTheme.typography.titleSmall)
+                            noTime.forEach { g ->
+                                OutlinedButton(onClick = { editing = null; presetGroup = g; showEditor = true }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("${g.group.groupName} • ${g.centerName}" +
+                                        (g.group.scheduleDaysAndTime.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""),
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                } else WEEK_ORDER.forEachIndexed { i, dow ->
                     val day = weekStart.plusDays(i)
                     val dayItems = shown.filter { Reminders.occursOn(it, day) }.sortedBy { it.startMinute }
                     item(key = "day_${day.toKey()}") {
@@ -268,6 +296,7 @@ fun ScheduleScreen(
         ScheduleEditor(
             initial = editing,
             groups = groups,
+            preset = presetGroup,
             defaultDay = weekStart,
             onDismiss = { showEditor = false },
             onSave = { onSave(it); showEditor = false }
@@ -334,17 +363,20 @@ private fun DayCard(
 private fun ScheduleEditor(
     initial: ScheduleItemEntity?,
     groups: List<GroupSummaryUi>,
+    preset: GroupSummaryUi?,
     defaultDay: DayDate,
     onDismiss: () -> Unit,
     onSave: (List<ScheduleItemEntity>) -> Unit
 ) {
+    // the days and hour typed by hand in the group, as a first guess
+    val guess = remember { if (initial == null && preset != null) com.example.util.TimetableLayout.parseText(preset.group.scheduleDaysAndTime) else null }
     var title by remember { mutableStateOf(initial?.title ?: "") }
     var kind by remember { mutableStateOf(initial?.kind ?: "CLASS") }
-    var groupId by remember { mutableStateOf(initial?.groupId) }
+    var groupId by remember { mutableStateOf(initial?.groupId ?: preset?.takeIf { initial == null }?.group?.id) }
     var weekly by remember { mutableStateOf(initial?.dateKey == null) }
-    var daysMask by remember { mutableIntStateOf(initial?.daysMask ?: 0) }
+    var daysMask by remember { mutableIntStateOf(initial?.daysMask ?: guess?.first ?: 0) }
     var dateKey by remember { mutableStateOf(initial?.dateKey ?: DayDate.today().toKey()) }
-    var start by remember { mutableIntStateOf(initial?.startMinute ?: (17 * 60)) }
+    var start by remember { mutableIntStateOf(initial?.startMinute ?: guess?.second ?: (17 * 60)) }
     var duration by remember { mutableIntStateOf(initial?.durationMinutes ?: 90) }
     var place by remember { mutableStateOf(initial?.place ?: "") }
     var notes by remember { mutableStateOf(initial?.notes ?: "") }

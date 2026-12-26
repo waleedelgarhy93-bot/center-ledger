@@ -163,8 +163,12 @@ fun GroupDetailScreen(
     loadUnpaid: suspend (com.example.util.MonthYear) -> List<com.example.data.model.MonthlyRecordEntity> = { emptyList() },
     onResetGroup: (allMonths: Boolean, attendance: Boolean, payments: Boolean, exams: Boolean) -> Unit = { _, _, _, _ -> },
     onPromoteGroup: (String, Long, Boolean) -> Unit = { _, _, _ -> },
-    onMoveStudents: (List<Long>, com.example.ui.viewmodel.GroupSummaryUi) -> Unit = { _, _ -> }
+    onMoveStudents: (List<Long>, com.example.ui.viewmodel.GroupSummaryUi) -> Unit = { _, _ -> },
+    onChargeOpenMonth: () -> Unit = {},
+    /** The student's months window. */
+    monthsDialog: @Composable (StudentEntity, () -> Unit) -> Unit = { _, _ -> }
 ) {
+    var monthsOf by remember { mutableStateOf<StudentEntity?>(null) }
     var showLate by remember { mutableStateOf(false) }
     var showReset by remember { mutableStateOf(false) }
     var showNextYear by remember { mutableStateOf(false) }
@@ -386,6 +390,18 @@ fun GroupDetailScreen(
                     )
                 }
 
+                if (state.notChargedCount > 0) {
+                    item {
+                        Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                Text("${state.notChargedCount} طالب مش محسوب عليهم ${state.selectedMonth.toArabicDisplay()} (زي اللي دخلوا بعده).",
+                                    style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = onChargeOpenMonth) { Text("احسب الشهر ده عليهم كلهم") }
+                            }
+                        }
+                    }
+                }
+
                 // Voice-Enabled Student Search Bar
                 item {
                     VoiceInputTextField(
@@ -449,6 +465,17 @@ fun GroupDetailScreen(
                                 modifier = Modifier.testTag("filter_chip_unpaid")
                             )
                         }
+                        if (state.filterCounts.debts > 0 || state.selectedFilter == GroupStudentFilter.DEBTS) item {
+                            FilterChip(
+                                selected = state.selectedFilter == GroupStudentFilter.DEBTS,
+                                onClick = { onSelectFilter(GroupStudentFilter.DEBTS) },
+                                label = { Text("عليهم شهور قديمة (${state.filterCounts.debts})") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = LedgerStatusColors.UnpaidText,
+                                    selectedLabelColor = Color.White
+                                )
+                            )
+                        }
                         item {
                             FilterChip(
                                 selected = state.selectedFilter == GroupStudentFilter.SUSPENDED,
@@ -481,6 +508,9 @@ fun GroupDetailScreen(
                             onPaymentClick = {
                                 if (row.isPaid) {
                                     undoPaymentRow = row
+                                } else if (row.debts.isNotEmpty()) {
+                                    // he owes older months: choose which month this money is for
+                                    monthsOf = row.student
                                 } else if (row.linkedActiveSiblings.isNotEmpty() && row.student.siblingGroupId != null) {
                                     siblingPromptRow = row
                                 } else {
@@ -492,13 +522,17 @@ fun GroupDetailScreen(
                             onAbsent = { onMarkAttendance(row.student.id, "ABSENT") },
                             onEdit = { onEditStudent(row.student.id) },
                             onToggleSuspension = { onToggleStudentSuspension(row.student) },
-                            onDelete = { deletingStudent = row.student }
+                            onDelete = { deletingStudent = row.student },
+                            shownMonth = state.selectedMonth,
+                            onMonths = { monthsOf = row.student }
                         )
                     }
                 }
             }
         }
     }
+
+    monthsOf?.let { st -> monthsDialog(st) { monthsOf = null } }
 
     // Smart Sibling Payment Bottom Sheet
     siblingPromptRow?.let { row ->
@@ -817,7 +851,9 @@ private fun StudentAttendanceCard(
     onAbsent: () -> Unit,
     onEdit: () -> Unit,
     onToggleSuspension: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    shownMonth: com.example.util.MonthYear,
+    onMonths: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val isSuspended = row.student.status == StudentStatus.SUSPENDED
@@ -950,6 +986,14 @@ private fun StudentAttendanceCard(
                             }
                         )
                         DropdownMenuItem(
+                            text = { Text("حساب الشهور") },
+                            leadingIcon = { Icon(Icons.Default.Payments, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onMonths()
+                            }
+                        )
+                        DropdownMenuItem(
                             text = {
                                 Text(if (isSuspended) "إعادة تفعيل الطالب" else "تعليق الطالب مؤقتاً")
                             },
@@ -982,6 +1026,8 @@ private fun StudentAttendanceCard(
                     }
                 }
             }
+
+            DebtNote(row.debts, shownMonth, onMonths)
 
             // Payment Action Row OR Reactivate Row for Suspended students
             if (isSuspended) {
@@ -1047,7 +1093,7 @@ private fun StudentAttendanceCard(
                 }
                 Text(
                     text = "الشهر ده: حضر ${row.monthPresent} • غاب ${row.monthAbsent} • " +
-                        if (row.isPaid) "دفع ${Formatters.formatEgp(row.paidAmount)}" else "مطلوب ${Formatters.formatEgp(row.expectedAmount)}",
+                        if (!row.isCharged) "مش محسوب عليه الشهر ده" else if (row.isPaid) "دفع ${Formatters.formatEgp(row.paidAmount)}" else "مطلوب ${Formatters.formatEgp(row.expectedAmount)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1218,6 +1264,7 @@ private fun EmptyStudentsCard(
         filter == GroupStudentFilter.SUSPENDED -> "لا يوجد طلاب مُعلّقون" to "الطلاب الذين يتم تعليقهم سيظهرون هنا ويمكن إعادة تفعيلهم بضغطة واحدة."
         filter == GroupStudentFilter.PAID -> "لا يوجد طلاب مسجل لهم دفع بعد" to "اضغط على زر \"لم يدفع\" في بطاقة أي طالب لتسجيل دفعه."
         filter == GroupStudentFilter.UNPAID -> "ممتاز! جميع الطلاب النشطين دفعوا هذا الشهر" to "تم تحصيل مصروفات جميع طلاب هذه المجموعة بالكامل."
+        filter == GroupStudentFilter.DEBTS -> "مافيش حد عليه شهور قديمة" to "كل الطلبة دافعين الشهور اللي فاتت."
         else -> "لا يوجد طلاب في هذه المجموعة بعد" to "أضف أول طالب الآن باستخدام زر \"إضافة طالب\" مع دعم الإدخال الصوتي ونظام الأخوات."
     }
 

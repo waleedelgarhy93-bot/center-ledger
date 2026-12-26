@@ -19,6 +19,9 @@ import com.example.data.model.StudentEntity
 import com.example.data.model.StudentStatus
 import com.example.data.model.StudyGroupEntity
 import com.squareup.moshi.Moshi
+import com.example.data.model.Accounts
+import com.example.data.model.MonthMoney
+import com.example.util.MonthYear
 import kotlinx.coroutines.flow.Flow
 import java.util.UUID
 
@@ -47,6 +50,50 @@ class LedgerRepository(
         monthYear: String
     ): Flow<List<MonthlyRecordEntity>> =
         dao.observeMonthlyRecordsByGroupAndMonth(groupId, monthYear)
+
+    /** Money of every month, for old debts and the statistics of several months. */
+    val monthMoneyFlow: Flow<List<MonthMoney>> = dao.observeMonthMoney()
+
+    private fun currentKey() = MonthYear.current().toStorageKey()
+
+    /** What a month costs: a past month keeps the price it was recorded with. */
+    private fun amountFor(existing: MonthlyRecordEntity, monthYear: String, todayPrice: Double): Double =
+        if (monthYear < currentKey() && existing.expectedAmount > 0.0) existing.expectedAmount else todayPrice
+
+    /** Removes the false "unpaid" records older versions made (see [Accounts.phantomRecords]). */
+    suspend fun removePhantomRecords(): Int = database.withTransaction {
+        val first = dao.getAllAttendance().groupBy { it.studentId }.mapValues { (_, l) -> l.minOf { it.dateKey } }
+        val ids = Accounts.phantomRecords(dao.getMonthMoney(), currentKey(), first)
+        ids.chunked(500).forEach { dao.deleteMonthlyRecords(it) }
+        ids.size
+    }
+
+    /** "معفي": this month is not asked from the student any more. */
+    suspend fun waiveMonth(studentId: Long, monthYear: String) {
+        setStudentPaid(studentId, monthYear, true)
+        database.withTransaction {
+            dao.getMonthlyRecord(studentId, monthYear)?.let {
+                dao.updateMonthlyRecord(it.copy(isPaid = true, expectedAmount = 0.0, paidAmount = 0.0, paymentDate = null))
+            }
+        }
+    }
+
+    /** Puts a past month on every active student of the group who has no record for it. */
+    suspend fun chargeMonth(groupId: Long, monthYear: String): Int = database.withTransaction {
+        val group = dao.getStudyGroupById(groupId) ?: return@withTransaction 0
+        val have = dao.getMonthlyRecordsForMonth(monthYear).map { it.studentId }.toHashSet()
+        val missing = dao.getStudentsByStatus(StudentStatus.ACTIVE).filter { it.groupId == groupId && it.id !in have }
+        missing.forEach { st ->
+            dao.insertMonthlyRecordIgnore(
+                MonthlyRecordEntity(
+                    studentId = st.id, groupId = groupId, monthYear = monthYear,
+                    expectedAmount = (group.monthlyFee - st.siblingDiscountAmount).coerceAtLeast(0.0),
+                    sessionStatuses = List(group.sessionsPerMonth.coerceAtLeast(1)) { SessionEntry() }
+                )
+            )
+        }
+        missing.size
+    }
 
     // --- Centers CRUD ---
     suspend fun addCenter(name: String): Long =
@@ -101,7 +148,10 @@ class LedgerRepository(
     suspend fun deleteStudyGroup(group: StudyGroupEntity) = dao.deleteStudyGroup(group)
 
     // --- Monthly Records Initialization (ACTIVE students only) ---
-    suspend fun ensureMonthlyRecordsForActiveStudents(monthYear: String) {
+    // Past months are never filled in just because they were opened: a student who joined
+    // in December must not appear to owe November.
+    suspend fun ensureMonthlyRecordsForActiveStudents(requestedMonth: String) {
+        val monthYear = maxOf(requestedMonth, currentKey())
         database.withTransaction {
             val activeStudents = dao.getStudentsByStatus(StudentStatus.ACTIVE)
             if (activeStudents.isEmpty()) return@withTransaction
@@ -218,7 +268,10 @@ class LedgerRepository(
             if (savedStudent.status == StudentStatus.ACTIVE) {
                 val existingRecord = dao.getMonthlyRecord(savedId, currentMonthYear)
                 val expected = (group.monthlyFee - savedStudent.siblingDiscountAmount).coerceAtLeast(0.0)
-                if (existingRecord == null) {
+                val isNew = existingStudentId == null || existingStudentId == 0L
+                if (existingRecord == null && !isNew && currentMonthYear < currentKey()) {
+                    // editing a student while an old month is open: don't charge him for it
+                } else if (existingRecord == null) {
                     dao.insertMonthlyRecordIgnore(
                         MonthlyRecordEntity(
                             studentId = savedId,
@@ -261,7 +314,7 @@ class LedgerRepository(
             if (newStatus == StudentStatus.ACTIVE) {
                 val group = dao.getStudyGroupById(student.groupId) ?: return@withTransaction
                 val existing = dao.getMonthlyRecord(student.id, currentMonthYear)
-                if (existing == null) {
+                if (existing == null && currentMonthYear >= currentKey()) {
                     val expected = (group.monthlyFee - student.siblingDiscountAmount).coerceAtLeast(0.0)
                     dao.insertMonthlyRecordIgnore(
                         MonthlyRecordEntity(
@@ -316,11 +369,12 @@ class LedgerRepository(
                     )
                 )
             } else {
+                val amount = amountFor(existing, monthYear, expected)
                 dao.updateMonthlyRecord(
                     existing.copy(
-                        expectedAmount = expected,
+                        expectedAmount = amount,
                         isPaid = isPaid,
-                        paidAmount = if (isPaid) expected else 0.0,
+                        paidAmount = if (isPaid) amount else 0.0,
                         paymentDate = if (isPaid) now else null
                     )
                 )
@@ -340,6 +394,7 @@ class LedgerRepository(
                 val group = groupsById[sibling.groupId] ?: continue
                 val expected = (group.monthlyFee - sibling.siblingDiscountAmount).coerceAtLeast(0.0)
                 val existing = dao.getMonthlyRecord(sibling.id, monthYear)
+                if (existing?.isPaid == true) continue // keep his payment date
                 if (existing == null) {
                     dao.insertMonthlyRecordIgnore(
                         MonthlyRecordEntity(
@@ -354,11 +409,12 @@ class LedgerRepository(
                         )
                     )
                 } else {
+                    val amount = amountFor(existing, monthYear, expected)
                     dao.updateMonthlyRecord(
                         existing.copy(
-                            expectedAmount = expected,
+                            expectedAmount = amount,
                             isPaid = true,
-                            paidAmount = expected,
+                            paidAmount = amount,
                             paymentDate = now
                         )
                     )
@@ -527,7 +583,7 @@ class LedgerRepository(
     // --- Backup & Restore (Local JSON) ---
     suspend fun exportBackupJson(): String {
         val payload = BackupPayload(
-            version = 5,
+            version = 6,
             exportedAtMillis = System.currentTimeMillis(),
             centers = dao.getAllCenters(),
             gradeStages = dao.getAllGradeStages(),
@@ -581,6 +637,7 @@ class LedgerRepository(
             dao.insertCustomFormulas(payload.customFormulas)
             dao.insertExams(payload.exams)
             dao.insertExamResults(payload.examResults)
+            if (payload.version < 6) removePhantomRecords()
         }
     }
 
@@ -605,7 +662,7 @@ class LedgerRepository(
     /** Unpaid records of a group in one month (the month's records are created first). */
     suspend fun unpaidInMonth(groupId: Long, monthYear: String): List<MonthlyRecordEntity> {
         ensureMonthlyRecordsForActiveStudents(monthYear)
-        return dao.getUnpaidRecords(groupId, monthYear)
+        return dao.getUnpaidRecords(groupId, monthYear).filter { it.expectedAmount > 0.0 }
     }
 
     /**
@@ -619,7 +676,10 @@ class LedgerRepository(
                 dao.deleteGroupAttendance(groupId, prefix)
                 dao.deleteGroupSessions(groupId, prefix)
             }
-            if (payments) dao.deleteGroupRecords(groupId, prefix)
+            if (payments) {
+                if (monthYear != null && monthYear < currentKey()) dao.unpayGroupMonth(groupId, monthYear)
+                else dao.deleteGroupRecords(groupId, prefix)
+            }
             if (exams && monthYear == null) dao.deleteGroupExams(groupId)
         }
     }

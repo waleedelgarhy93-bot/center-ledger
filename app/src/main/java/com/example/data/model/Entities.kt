@@ -293,7 +293,7 @@ data class ExamResultEntity(
 
 @JsonClass(generateAdapter = true)
 data class BackupPayload(
-    val version: Int = 5,
+    val version: Int = 6,
     val exportedAtMillis: Long = System.currentTimeMillis(),
     val centers: List<CenterEntity>,
     val gradeStages: List<GradeStageEntity>,

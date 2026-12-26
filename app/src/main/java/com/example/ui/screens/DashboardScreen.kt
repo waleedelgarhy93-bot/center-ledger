@@ -115,7 +115,9 @@ fun DashboardScreen(
     onOpenSchedule: () -> Unit = {},
     onOpenLibrary: () -> Unit = {},
     /** e.g. "مراجعة تالتة إعدادي — النهاردة 5:00 م" */
-    nextAppointment: String? = null
+    nextAppointment: String? = null,
+    onOpenMonth: (com.example.util.MonthYear) -> Unit = {},
+    onOpenDebts: () -> Unit = {}
 ) {
     var showSettings by remember { mutableStateOf(false) }
     var showGroupDialog by remember { mutableStateOf(false) }
@@ -203,6 +205,22 @@ fun DashboardScreen(
                         onClearGroupScopeFilter = { onSelectGroupFinanceFilter(null) }
                     )
                 }
+
+                if (state.oldDebtorsCount > 0) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = LedgerStatusColors.UnpaidContainer,
+                            border = BorderStroke(1.dp, LedgerStatusColors.UnpaidBorder),
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onOpenDebts)
+                        ) {
+                            Text("⚠ متأخرات من شهور فاتت: ${Formatters.formatEgp(state.oldDebtsTotal)} على ${state.oldDebtorsCount} طالب • دوس تشوفهم",
+                                color = LedgerStatusColors.UnpaidText, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                        }
+                    }
+                }
+                item { MonthsStatsCard(state.history, onOpenMonth) }
 
                 // Quick actions
                 item {

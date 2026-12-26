@@ -227,6 +227,20 @@ private fun CenterLedgerApp(
                 "${item.title} — $dayLabel ${com.example.util.Reminders.timeLabel(item.startMinute)}"
             }
     }
+    var paymentsTab by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+    val monthsDialog: @Composable (com.example.data.model.StudentEntity, () -> Unit) -> Unit = { st, close ->
+        val months by remember(st.id) { viewModel.studentMonths(st.id) }.collectAsStateWithLifecycle(null)
+        val shown by viewModel.selectedMonth.collectAsStateWithLifecycle()
+        months?.let { list ->
+            com.example.ui.screens.StudentMonthsDialog(
+                student = st, records = list, shown = shown,
+                onPaid = { m, paid -> viewModel.setMonthPaid(st.id, m, paid) },
+                onPayAll = { viewModel.payMonths(st.id, it) },
+                onWaive = { viewModel.waiveMonth(st.id, it) },
+                onDismiss = close
+            )
+        }
+    }
     val lockEnabled by viewModel.lockEnabled.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
@@ -257,7 +271,16 @@ private fun CenterLedgerApp(
                 onDeleteGroup = viewModel::deleteStudyGroup,
                 onOpenManageTaxonomy = { navController.navigate(Routes.MANAGE_TAXONOMY) },
                 onOpenBackupRestore = { navController.navigate(Routes.BACKUP_RESTORE) },
-                onOpenPayments = { navController.navigate(Routes.PAYMENTS) },
+                onOpenPayments = { paymentsTab = 0; navController.navigate(Routes.PAYMENTS) },
+                onOpenDebts = {
+                    // same center / group as the dashboard
+                    viewModel.selectPaymentsCenter(dashboardState.selectedCenterId)
+                    viewModel.selectPaymentsGroup(dashboardState.selectedGroupFilterId)
+                    viewModel.updatePaymentsSearch("")
+                    paymentsTab = 2
+                    navController.navigate(Routes.PAYMENTS)
+                },
+                onOpenMonth = viewModel::openMonth,
                 teacherName = teacherName,
                 lockEnabled = lockEnabled,
                 licenseBanner = when (license) {
@@ -287,6 +310,8 @@ private fun CenterLedgerApp(
                 onNavigateBack = { navController.popBackStack() },
                 onSave = viewModel::saveSchedule,
                 onDelete = viewModel::deleteSchedule,
+                teacher = teacherName,
+                onMessage = viewModel::emitMessage,
                 onOpenGroup = { gid ->
                     viewModel.openGroup(gid)
                     navController.navigate(Routes.groupDetail(gid))
@@ -331,7 +356,12 @@ private fun CenterLedgerApp(
                 onExport = viewModel::exportPayments,
                 onSearch = viewModel::updatePaymentsSearch,
                 onAddExpense = viewModel::addExpense,
-                onDeleteExpense = viewModel::deleteExpense
+                onDeleteExpense = viewModel::deleteExpense,
+                initialTab = paymentsTab,
+                teacher = teacherName,
+                onOpenMonth = viewModel::openMonth,
+                onMessage = viewModel::emitMessage,
+                monthsDialog = monthsDialog
             )
         }
 
@@ -392,7 +422,9 @@ private fun CenterLedgerApp(
                     viewModel.resetGroup(groupId, if (all) null else groupDetailState.selectedMonth, att, pay, ex)
                 },
                 onPromoteGroup = { name, stage, wipe -> groupDetailState.group?.let { viewModel.promoteGroup(it, name, stage, wipe) } },
-                onMoveStudents = { ids, target -> viewModel.moveStudents(ids, groupId, target.group.id, target.group.groupName) }
+                onMoveStudents = { ids, target -> viewModel.moveStudents(ids, groupId, target.group.id, target.group.groupName) },
+                onChargeOpenMonth = { viewModel.chargeOpenMonth(groupId) },
+                monthsDialog = monthsDialog
             )
         }
 

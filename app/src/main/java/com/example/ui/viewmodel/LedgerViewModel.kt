@@ -30,6 +30,10 @@ import java.io.File
 import com.example.data.model.CenterEntity
 import com.example.data.model.GradeStageEntity
 import com.example.data.model.MonthlyRecordEntity
+import com.example.data.model.Accounts
+import com.example.data.model.Debt
+import com.example.data.model.MonthMoney
+import com.example.data.model.MonthTotals
 import com.example.data.model.SessionEntry
 import com.example.data.model.SessionState
 import com.example.data.model.StudentEntity
@@ -56,6 +60,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,6 +69,8 @@ enum class GroupStudentFilter {
     ACTIVE_ALL,
     PAID,
     UNPAID,
+    /** Owes one or more months before the one shown. */
+    DEBTS,
     SUSPENDED
 }
 
@@ -123,7 +130,11 @@ data class StudentAttendanceRowUi(
     val monthPresent: Int = 0,
     val monthAbsent: Int = 0,
     /** dateKey -> PRESENT / ABSENT for the selected month. */
-    val monthMarks: Map<String, String> = emptyMap()
+    val monthMarks: Map<String, String> = emptyMap(),
+    /** Unpaid months before the selected one, oldest first. */
+    val debts: List<Debt> = emptyList(),
+    /** False when a past month is open and this student was not charged for it (joined later). */
+    val isCharged: Boolean = true
 ) {
     val hasSiblings: Boolean get() = student.siblingGroupId != null
     val presentCount: Int get() = sessionStatuses.count { it.state == SessionState.PRESENT }
@@ -134,6 +145,7 @@ data class GroupFilterCounts(
     val activeAll: Int = 0,
     val paid: Int = 0,
     val unpaid: Int = 0,
+    val debts: Int = 0,
     val suspended: Int = 0
 )
 
@@ -148,7 +160,11 @@ data class DashboardUiState(
     val allGroups: List<GroupSummaryUi> = emptyList(),
     val allStudentsWithContext: List<StudentWithContextUi> = emptyList(),
     val financialSummary: FinancialSummaryUi = FinancialSummaryUi(),
-    val monthlyRecordsCount: Int = 0
+    val monthlyRecordsCount: Int = 0,
+    /** Selected month first, then the months before it (up to 6). */
+    val history: List<MonthTotals> = emptyList(),
+    val oldDebtsTotal: Double = 0.0,
+    val oldDebtorsCount: Int = 0
 )
 
 data class GroupDetailUiState(
@@ -175,7 +191,9 @@ data class GroupDetailUiState(
     val selectedFilter: GroupStudentFilter = GroupStudentFilter.ACTIVE_ALL,
     val financialSummary: FinancialSummaryUi = FinancialSummaryUi(),
     val filterCounts: GroupFilterCounts = GroupFilterCounts(),
-    val students: List<StudentAttendanceRowUi> = emptyList()
+    val students: List<StudentAttendanceRowUi> = emptyList(),
+    /** Active students not charged for the (past) month shown. */
+    val notChargedCount: Int = 0
 )
 
 enum class PaymentStatusFilter { ALL, PAID, UNPAID }
@@ -187,8 +205,19 @@ data class PaymentRowUi(
     val expected: Double,
     val paid: Double,
     val isPaid: Boolean,
-    val paymentDate: Long?
+    val paymentDate: Long?,
+    val debts: List<Debt> = emptyList()
 )
+
+/** A student with unpaid months before the selected one. */
+data class DebtorUi(
+    val student: StudentEntity,
+    val groupName: String,
+    val centerName: String,
+    val debts: List<Debt>
+) {
+    val total: Double get() = debts.sumOf { it.amount }
+}
 
 data class PaymentsUiState(
     val selectedMonth: MonthYear = MonthYear.current(),
@@ -206,7 +235,12 @@ data class PaymentsUiState(
     val query: String = "",
     /** Money going out this month (filtered by the selected center). */
     val expenses: List<ExpenseEntity> = emptyList(),
-    val totalExpenses: Double = 0.0
+    val totalExpenses: Double = 0.0,
+    val debtors: List<DebtorUi> = emptyList(),
+    /** Selected month first, then the months before it (up to 6). */
+    val history: List<MonthTotals> = emptyList(),
+    /** Received during this month for older months. */
+    val oldMoneyReceived: Double = 0.0
 ) {
     val net: Double get() = totalCollected - totalExpenses
 }
@@ -297,6 +331,9 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         // Alarms are cleared when the app is updated; set them again
         viewModelScope.launch(Dispatchers.IO) { runCatching { Reminders.rescheduleAll(getApplication()) } }
         viewModelScope.launch {
+            if (!prefs.phantomsCleaned) {
+                runCatching { repository.removePhantomRecords() }.onSuccess { prefs.phantomsCleaned = true }
+            }
             _selectedMonth.collect { month ->
                 repository.ensureMonthlyRecordsForActiveStudents(month.toStorageKey())
             }
@@ -308,10 +345,40 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         val stages: List<GradeStageEntity>,
         val groups: List<StudyGroupEntity>,
         val students: List<StudentEntity>,
-        val records: List<MonthlyRecordEntity>
+        val records: List<MonthlyRecordEntity>,
+        /** Money of every month. */
+        val money: List<MonthMoney> = emptyList()
     )
 
-    private val coreSnapshotFlow = combine(
+    /**
+     * The money rows that count in [month] for these groups. Past month: whoever has a record for it.
+     * Current or future month: active students (a missing record counts as unpaid).
+     */
+    private fun monthRows(snapshot: CoreSnapshot, groupIds: Set<Long>, month: MonthYear): List<MonthMoney> {
+        val key = month.toStorageKey()
+        val byStudent = snapshot.money.filter { it.monthYear == key }.associateBy { it.studentId }
+        val past = key < MonthYear.current().toStorageKey()
+        val groups = snapshot.groups.associateBy { it.id }
+        return snapshot.students.filter { it.groupId in groupIds }.mapNotNull { st ->
+            val rec = byStudent[st.id]
+            when {
+                past -> rec
+                st.status != StudentStatus.ACTIVE -> null
+                else -> rec ?: MonthMoney(0L, st.id, key, false,
+                    ((groups[st.groupId]?.monthlyFee ?: 0.0) - st.siblingDiscountAmount).coerceAtLeast(0.0), 0.0, null)
+            }
+        }
+    }
+
+    /** Selected month and up to 5 before it; months before the first record are left out. */
+    private fun monthHistory(snapshot: CoreSnapshot, groupIds: Set<Long>, month: MonthYear): List<MonthTotals> {
+        val first = snapshot.money.minOfOrNull { it.monthYear } ?: month.toStorageKey()
+        return generateSequence(month) { it.previous() }.take(6)
+            .filterIndexed { i, m -> i == 0 || m.toStorageKey() >= first }
+            .map { Accounts.totals(it, monthRows(snapshot, groupIds, it)) }.toList()
+    }
+
+    private val baseSnapshotFlow = combine(
         repository.centersFlow,
         repository.gradeStagesFlow,
         repository.studyGroupsFlow,
@@ -320,6 +387,8 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     ) { centers, stages, groups, students, records ->
         CoreSnapshot(centers, stages, groups, students, records)
     }
+
+    private val coreSnapshotFlow = combine(baseSnapshotFlow, repository.monthMoneyFlow) { base, money -> base.copy(money = money) }
 
     val dashboardState: StateFlow<DashboardUiState> = combine(
         coreSnapshotFlow,
@@ -330,27 +399,17 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     ) { snapshot, month, centerId, stageId, groupFilterId ->
         val centersById = snapshot.centers.associateBy { it.id }
         val stagesById = snapshot.stages.associateBy { it.id }
-        val recordsByStudentId = snapshot.records.associateBy { it.studentId }
         val studentsByGroupId = snapshot.students.groupBy { it.groupId }
 
+        val rowsByGroup = snapshot.students.associate { it.id to it.groupId }.let { groupOf ->
+            monthRows(snapshot, snapshot.groups.map { it.id }.toSet(), month).groupBy { groupOf[it.studentId] }
+        }
         val allGroupSummaries = snapshot.groups.map { group ->
             val groupStudents = studentsByGroupId[group.id].orEmpty()
             val activeStudents = groupStudents.filter { it.status == StudentStatus.ACTIVE }
             val suspendedCount = groupStudents.count { it.status == StudentStatus.SUSPENDED }
 
-            var expected = 0.0
-            var collected = 0.0
-            var paidCount = 0
-            for (student in activeStudents) {
-                val rec = recordsByStudentId[student.id]
-                val studentExpected = rec?.expectedAmount
-                    ?: (group.monthlyFee - student.siblingDiscountAmount).coerceAtLeast(0.0)
-                expected += studentExpected
-                if (rec?.isPaid == true) {
-                    collected += rec.paidAmount
-                    paidCount++
-                }
-            }
+            val totals = Accounts.totals(month, rowsByGroup[group.id].orEmpty())
 
             GroupSummaryUi(
                 group = group,
@@ -358,10 +417,10 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 stageName = stagesById[group.gradeStageId]?.name ?: "مرحلة",
                 activeStudentCount = activeStudents.size,
                 suspendedStudentCount = suspendedCount,
-                paidStudentCount = paidCount,
-                unpaidStudentCount = (activeStudents.size - paidCount).coerceAtLeast(0),
-                expectedRevenue = expected,
-                collectedRevenue = collected
+                paidStudentCount = totals.paidCount,
+                unpaidStudentCount = totals.unpaidCount,
+                expectedRevenue = totals.expected,
+                collectedRevenue = totals.collected
             )
         }
 
@@ -387,6 +446,10 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         val paidCount = financeTargetGroups.sumOf { it.paidStudentCount }
         val unpaidCount = financeTargetGroups.sumOf { it.unpaidStudentCount }
         val suspendedCount = financeTargetGroups.sumOf { it.suspendedStudentCount }
+
+        val financeGroupIds = financeTargetGroups.map { it.group.id }.toSet()
+        val financeStudentIds = snapshot.students.filter { it.groupId in financeGroupIds }.map { it.id }.toSet()
+        val oldDebts = Accounts.debtsBefore(snapshot.money, month).filterKeys { it in financeStudentIds }
 
         val scopeParts = buildList {
             if (centerId != null) centersById[centerId]?.name?.let { add(it) }
@@ -430,7 +493,10 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 suspendedStudentCount = suspendedCount,
                 scopeLabel = scopeLabel
             ),
-            monthlyRecordsCount = snapshot.records.size
+            monthlyRecordsCount = snapshot.records.size,
+            history = monthHistory(snapshot, financeGroupIds, month),
+            oldDebtsTotal = oldDebts.values.sumOf { l -> l.sumOf { it.amount } },
+            oldDebtorsCount = oldDebts.size
         )
     }.stateIn(
         scope = viewModelScope,
@@ -460,6 +526,8 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         val stagesById = snapshot.stages.associateBy { it.id }
         val groupsById = snapshot.groups.associateBy { it.id }
         val recordsByStudentId = snapshot.records.associateBy { it.studentId }
+        val debtsByStudent = Accounts.debtsBefore(snapshot.money, month)
+        val isPast = month.toStorageKey() < MonthYear.current().toStorageKey()
         val siblingsByGroupKey = snapshot.students
             .filter { it.siblingGroupId != null }
             .groupBy { it.siblingGroupId!! }
@@ -512,16 +580,21 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 dayState = marks[dayKey],
                 monthPresent = marks.values.count { it == "PRESENT" },
                 monthAbsent = marks.values.count { it == "ABSENT" },
-                monthMarks = marks
+                monthMarks = marks,
+                debts = debtsByStudent[student.id].orEmpty(),
+                isCharged = !isPast || rec != null
             )
         }
 
         val activeRows = allRows.filter { it.student.status == StudentStatus.ACTIVE }
         val suspendedRows = allRows.filter { it.student.status == StudentStatus.SUSPENDED }
-        val paidActiveRows = activeRows.filter { it.isPaid }
-        val unpaidActiveRows = activeRows.filter { !it.isPaid }
+        // Past month: everyone who was charged for it, even if suspended since
+        val moneyRows = if (isPast) allRows.filter { it.isCharged } else activeRows
+        val paidActiveRows = moneyRows.filter { it.isPaid }
+        val unpaidActiveRows = moneyRows.filter { !it.isPaid }
+        val debtRows = allRows.filter { it.debts.isNotEmpty() }
 
-        val expectedTotal = activeRows.sumOf { it.expectedAmount }
+        val expectedTotal = moneyRows.sumOf { it.expectedAmount }
         val collectedTotal = paidActiveRows.sumOf { it.paidAmount }
         val remainingTotal = (expectedTotal - collectedTotal).coerceAtLeast(0.0)
 
@@ -529,6 +602,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             GroupStudentFilter.ACTIVE_ALL -> activeRows
             GroupStudentFilter.PAID -> paidActiveRows
             GroupStudentFilter.UNPAID -> unpaidActiveRows
+            GroupStudentFilter.DEBTS -> debtRows
             GroupStudentFilter.SUSPENDED -> suspendedRows
         }
 
@@ -574,9 +648,11 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 activeAll = activeRows.size,
                 paid = paidActiveRows.size,
                 unpaid = unpaidActiveRows.size,
+                debts = debtRows.size,
                 suspended = suspendedRows.size
             ),
-            students = searchFiltered
+            students = searchFiltered,
+            notChargedCount = activeRows.count { !it.isCharged }
         )
     }.stateIn(
         scope = viewModelScope,
@@ -598,20 +674,22 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         val effectiveGroupId = groupId?.takeIf { id -> centerGroups.any { it.id == id } }
         val targetGroups = centerGroups.filter { effectiveGroupId == null || it.id == effectiveGroupId }
         val groupsById = targetGroups.associateBy { it.id }
-        val records = snapshot.records.associateBy { it.studentId }
+        val records = monthRows(snapshot, groupsById.keys, month).associateBy { it.studentId }
+        val debts = Accounts.debtsBefore(snapshot.money, month)
         val all = snapshot.students
-            .filter { it.status == StudentStatus.ACTIVE && groupsById.containsKey(it.groupId) }
+            .filter { groupsById.containsKey(it.groupId) && it.id in records }
             .map { st ->
                 val g = groupsById.getValue(st.groupId)
-                val rec = records[st.id]
+                val rec = records.getValue(st.id)
                 PaymentRowUi(
                     student = st,
                     groupName = g.groupName,
                     centerName = centersById[g.centerId]?.name.orEmpty(),
-                    expected = rec?.expectedAmount ?: (g.monthlyFee - st.siblingDiscountAmount).coerceAtLeast(0.0),
-                    paid = if (rec?.isPaid == true) rec.paidAmount else 0.0,
-                    isPaid = rec?.isPaid == true,
-                    paymentDate = rec?.paymentDate
+                    expected = rec.expectedAmount,
+                    paid = if (rec.isPaid) rec.paidAmount else 0.0,
+                    isPaid = rec.isPaid,
+                    paymentDate = rec.paymentDate,
+                    debts = debts[st.id].orEmpty()
                 )
             }
             .sortedWith(compareBy<PaymentRowUi, String>(collator) { it.centerName }
@@ -626,6 +704,15 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             q.isEmpty() || ArabicSearch.matches(r.student.fullName, q) ||
                 r.student.parentPhone.contains(q) || r.student.studentPhone.contains(q)
         }
+        val scopeStudents = snapshot.students.filter { groupsById.containsKey(it.groupId) }
+        val scopeIds = scopeStudents.map { it.id }.toSet()
+        val debtors = scopeStudents.mapNotNull { st ->
+            val d = debts[st.id] ?: return@mapNotNull null
+            if (q.isNotEmpty() && !ArabicSearch.matches(st.fullName, q) && !st.parentPhone.contains(q) && !st.studentPhone.contains(q))
+                return@mapNotNull null
+            val g = groupsById.getValue(st.groupId)
+            DebtorUi(st, g.groupName, centersById[g.centerId]?.name.orEmpty(), d)
+        }.sortedWith(compareByDescending<DebtorUi> { it.debts.size }.thenBy(collator) { it.student.fullName })
         val expenses = if (centerId == null) expensesAll else expensesAll.filter { it.centerId == centerId }
         PaymentsUiState(
             selectedMonth = month,
@@ -641,7 +728,10 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             unpaidCount = all.count { !it.isPaid },
             query = f.query,
             expenses = expenses,
-            totalExpenses = expenses.sumOf { it.amount }
+            totalExpenses = expenses.sumOf { it.amount },
+            debtors = debtors,
+            history = monthHistory(snapshot, groupsById.keys, month),
+            oldMoneyReceived = Accounts.oldMoneyReceivedIn(month, snapshot.money.filter { it.studentId in scopeIds })
         )
     }.stateIn(
         scope = viewModelScope,
@@ -653,6 +743,42 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     private fun setMonth(m: MonthYear) {
         _selectedMonth.value = m
         if (_selectedDate.value.monthYear() != m) _selectedDate.value = DayDate.defaultFor(m)
+    }
+
+    fun openMonth(m: MonthYear) = setMonth(m)
+
+    // --- One student's months (old debts) ---
+    fun studentMonths(studentId: Long): kotlinx.coroutines.flow.Flow<List<MonthMoney>> =
+        repository.monthMoneyFlow.map { l -> l.filter { it.studentId == studentId } }
+
+    fun setMonthPaid(studentId: Long, month: MonthYear, isPaid: Boolean) {
+        viewModelScope.launch {
+            repository.setStudentPaid(studentId, month.toStorageKey(), isPaid)
+            _snackbarMessages.tryEmit(if (isPaid) "اتسجل دفع شهر ${month.toArabicDisplay()}" else "شهر ${month.toArabicDisplay()} بقى لسه ما اتدفعش")
+        }
+    }
+
+    fun payMonths(studentId: Long, months: List<MonthYear>) {
+        viewModelScope.launch {
+            months.forEach { repository.setStudentPaid(studentId, it.toStorageKey(), true) }
+            _snackbarMessages.tryEmit("اتسجل دفع ${months.size} شهور")
+        }
+    }
+
+    fun waiveMonth(studentId: Long, month: MonthYear) {
+        viewModelScope.launch {
+            repository.waiveMonth(studentId, month.toStorageKey())
+            _snackbarMessages.tryEmit("شهر ${month.toArabicDisplay()} مش محسوب عليه")
+        }
+    }
+
+    /** Charges the open past month to the group's students who have no record for it. */
+    fun chargeOpenMonth(groupId: Long) {
+        val m = _selectedMonth.value
+        viewModelScope.launch {
+            val n = repository.chargeMonth(groupId, m.toStorageKey())
+            _snackbarMessages.tryEmit("اتحسب شهر ${m.toArabicDisplay()} على $n طالب")
+        }
     }
 
     fun previousMonth() = setMonth(_selectedMonth.value.previous())
@@ -990,15 +1116,16 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         val table = ExportTable(
             title = "المدفوعات — ${s.selectedMonth.toArabicDisplay()}",
             subtitle = teacherPrefix() + scope + statusLabel,
-            headers = listOf("م", "الاسم", "السنتر", "المجموعة", "المطلوب", "المدفوع", "الحالة", "تاريخ الدفع"),
+            headers = listOf("م", "الاسم", "السنتر", "المجموعة", "المطلوب", "المدفوع", "الحالة", "تاريخ الدفع", "شهور متأخرة"),
             rows = s.rows.mapIndexed { i, r ->
                 listOf<Any>(
                     i + 1, r.student.fullName, r.centerName, r.groupName, r.expected, r.paid,
                     if (r.isPaid) "دفع" else "لم يدفع",
-                    r.paymentDate?.let { Formatters.formatFullDateTime(it).substringBefore(' ') }.orEmpty()
+                    r.paymentDate?.let { Formatters.formatFullDateTime(it).substringBefore(' ') }.orEmpty(),
+                    Accounts.monthsLabel(r.debts.map { it.month }, s.selectedMonth)
                 )
             },
-            weights = listOf(0.6f, 3.2f, 1.8f, 2f, 1.1f, 1.1f, 1f, 1.4f),
+            weights = listOf(0.6f, 3.2f, 1.7f, 1.9f, 1.1f, 1.1f, 1f, 1.4f, 1.2f),
             footer = "المُحصَّل ${Formatters.formatEgp(s.totalCollected)} من ${Formatters.formatEgp(s.totalExpected)} • " +
                 "دفع ${s.paidCount} • لم يدفع ${s.unpaidCount} • المصروفات ${Formatters.formatEgp(s.totalExpenses)} • الصافي ${Formatters.formatEgp(s.net)}"
         )

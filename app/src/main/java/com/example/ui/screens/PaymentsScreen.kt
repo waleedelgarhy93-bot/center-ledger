@@ -88,10 +88,17 @@ fun PaymentsScreen(
     onExport: (Uri, Boolean) -> Unit,
     onSearch: (String) -> Unit,
     onAddExpense: (String, Double, Long?) -> Unit,
-    onDeleteExpense: (ExpenseEntity) -> Unit
+    onDeleteExpense: (ExpenseEntity) -> Unit,
+    initialTab: Int = 0,
+    teacher: String = "",
+    onOpenMonth: (com.example.util.MonthYear) -> Unit = {},
+    onMessage: (String) -> Unit = {},
+    /** The student's months window. */
+    monthsDialog: @Composable (com.example.data.model.StudentEntity, () -> Unit) -> Unit = { _, _ -> }
 ) {
+    var monthsOf by remember { mutableStateOf<com.example.data.model.StudentEntity?>(null) }
     var undoRow by remember { mutableStateOf<PaymentRowUi?>(null) }
-    var tab by remember { mutableStateOf(0) }
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initialTab) }
     var showAddExpense by remember { mutableStateOf(false) }
     var deletingExpense by remember { mutableStateOf<ExpenseEntity?>(null) }
     val name = "المدفوعات - ${state.selectedMonth.toArabicDisplay()}"
@@ -140,10 +147,12 @@ fun PaymentsScreen(
                     )
                 }
                 item { PaymentsSummary(state) }
+                item { MonthsStatsCard(state.history, onOpenMonth) }
                 item {
-                    TabRow(selectedTabIndex = tab) {
-                        Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("الداخل (التحصيل)") })
-                        Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("الطالع (المصروفات)") })
+                    TabRow(selectedTabIndex = when (tab) { 0 -> 0; 2 -> 1; else -> 2 }) {
+                        Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("الداخل") })
+                        Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("متأخرات (${state.debtors.size})") })
+                        Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("المصروفات") })
                     }
                 }
 
@@ -195,6 +204,22 @@ fun PaymentsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+                if (tab == 2) {
+                    if (state.debtors.isEmpty()) {
+                        item {
+                            Text("مافيش حد عليه فلوس من شهور قبل ${state.selectedMonth.toArabicDisplay()} ✓", color = LedgerStatusColors.PaidText,
+                                modifier = Modifier.fillMaxWidth().padding(24.dp))
+                        }
+                    } else {
+                        item {
+                            Text("${state.debtors.size} طالب عليهم ${Formatters.formatEgp(state.debtors.sumOf { it.total })} من شهور قبل ${state.selectedMonth.toArabicDisplay()}",
+                                color = LedgerStatusColors.UnpaidText, fontWeight = FontWeight.Bold)
+                        }
+                        itemsIndexed(state.debtors, key = { _, d -> "debt_${d.student.id}" }) { i, d ->
+                            DebtorCard(i + 1, d, state.selectedMonth, teacher, onOpen = { monthsOf = d.student }, onBadPhone = onMessage)
+                        }
+                    }
+                } else {
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
@@ -226,15 +251,23 @@ fun PaymentsScreen(
                     }
                 } else {
                     itemsIndexed(state.rows, key = { _, r -> r.student.id }) { i, r ->
-                        PaymentRowCard(i + 1, r) {
-                            if (r.isPaid) undoRow = r else onSetPaid(r.student.id, true, r.student.fullName)
+                        PaymentRowCard(i + 1, r, state.selectedMonth, onMonths = { monthsOf = r.student }) {
+                            when {
+                                r.isPaid -> undoRow = r
+                                // he owes older months: choose which month this money is for
+                                r.debts.isNotEmpty() -> monthsOf = r.student
+                                else -> onSetPaid(r.student.id, true, r.student.fullName)
+                            }
                         }
                     }
+                }
                 }
                 }
             }
         }
     }
+
+    monthsOf?.let { st -> monthsDialog(st) { monthsOf = null } }
 
     if (showAddExpense) {
         var title by remember { mutableStateOf("") }
@@ -338,6 +371,10 @@ private fun PaymentsSummary(state: PaymentsUiState) {
                 Metric("لسه متبقي", Formatters.formatEgp(remaining), if (remaining > 0) LedgerStatusColors.UnpaidText else LedgerStatusColors.PaidText)
             }
             LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            if (state.oldMoneyReceived > 0) Text(
+                "وكمان وصلك الشهر ده ${Formatters.formatEgp(state.oldMoneyReceived)} من شهور قديمة (محسوبة على شهورها)",
+                style = MaterialTheme.typography.labelMedium, color = LedgerStatusColors.PaidText
+            )
             Text(
                 "دفع ${state.paidCount} • لسه ${state.unpaidCount} • نسبة التحصيل ${(progress * 100).toInt()}%",
                 style = MaterialTheme.typography.labelMedium,
@@ -356,15 +393,16 @@ private fun Metric(label: String, value: String, color: androidx.compose.ui.grap
 }
 
 @Composable
-private fun PaymentRowCard(number: Int, r: PaymentRowUi, onToggle: () -> Unit) {
+private fun PaymentRowCard(number: Int, r: PaymentRowUi, shown: com.example.util.MonthYear, onMonths: () -> Unit, onToggle: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, if (r.isPaid) LedgerStatusColors.PaidBorder else MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).clickable(onClick = onMonths)) {
                 Text("$number. ${r.student.fullName}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
@@ -381,12 +419,14 @@ private fun PaymentRowCard(number: Int, r: PaymentRowUi, onToggle: () -> Unit) {
                 modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onToggle)
             ) {
                 Text(
-                    if (r.isPaid) "دفع ✓ ${Formatters.formatAmount(r.paid)}" else "لم يدفع ${Formatters.formatAmount(r.expected)}",
+                    if (r.isPaid && r.expected == 0.0 && r.paymentDate == null) "معفي" else if (r.isPaid) "دفع ✓ ${Formatters.formatAmount(r.paid)}" else "لم يدفع ${Formatters.formatAmount(r.expected)}",
                     color = if (r.isPaid) LedgerStatusColors.PaidText else LedgerStatusColors.UnpaidText,
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }
+        }
+        DebtNote(r.debts, shown, onMonths)
         }
     }
 }

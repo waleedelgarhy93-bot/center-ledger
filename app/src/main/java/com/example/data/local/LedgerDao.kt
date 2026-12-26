@@ -17,6 +17,7 @@ import com.example.data.model.ExamEntity
 import com.example.data.model.ExamResultEntity
 import com.example.data.model.GradeStageEntity
 import com.example.data.model.MonthlyRecordEntity
+import com.example.data.model.MonthMoney
 import com.example.data.model.StudentEntity
 import com.example.data.model.StudentStatus
 import com.example.data.model.StudyGroupEntity
@@ -143,6 +144,16 @@ interface LedgerDao {
 
     @Query("SELECT * FROM monthly_records WHERE monthYear = :monthYear")
     suspend fun getMonthlyRecordsForMonth(monthYear: String): List<MonthlyRecordEntity>
+
+    /** Every month of every student, money only. */
+    @Query("SELECT id, studentId, monthYear, isPaid, expectedAmount, paidAmount, paymentDate FROM monthly_records")
+    fun observeMonthMoney(): Flow<List<MonthMoney>>
+
+    @Query("SELECT id, studentId, monthYear, isPaid, expectedAmount, paidAmount, paymentDate FROM monthly_records")
+    suspend fun getMonthMoney(): List<MonthMoney>
+
+    @Query("DELETE FROM monthly_records WHERE id IN (:ids)")
+    suspend fun deleteMonthlyRecords(ids: List<Long>)
 
     @Query("SELECT * FROM monthly_records ORDER BY id ASC")
     suspend fun getAllMonthlyRecords(): List<MonthlyRecordEntity>
@@ -331,6 +342,9 @@ interface LedgerDao {
 
     @Query("DELETE FROM class_sessions WHERE groupId = :groupId AND sessionKey LIKE :prefix || '%'")
     suspend fun deleteGroupSessions(groupId: Long, prefix: String)
+
+    @Query("UPDATE monthly_records SET isPaid = 0, paidAmount = 0, paymentDate = NULL WHERE groupId = :groupId AND monthYear = :monthYear")
+    suspend fun unpayGroupMonth(groupId: Long, monthYear: String)
 
     @Query("DELETE FROM monthly_records WHERE groupId = :groupId AND monthYear LIKE :prefix || '%'")
     suspend fun deleteGroupRecords(groupId: Long, prefix: String)
