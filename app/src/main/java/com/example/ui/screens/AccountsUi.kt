@@ -7,12 +7,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.Accounts
 import com.example.data.model.Debt
+import com.example.data.model.MissingMonth
 import com.example.data.model.MonthMoney
 import com.example.data.model.MonthTotals
 import com.example.data.model.StudentEntity
@@ -202,6 +207,89 @@ fun StudentMonthsDialog(
                             }
                         }
                     }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("تمام") } }
+    )
+}
+
+/**
+ * Students with no record for a past month (not paid, not owed, not excused): the teacher ticks
+ * who owes it. Those who were surely here are ticked from the start.
+ */
+@Composable
+fun MissingMonthsDialog(
+    months: List<MissingMonth>?,
+    centerId: Long?,
+    groupId: Long?,
+    onFill: (Set<Long>, MonthYear, Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val lists = remember(months, centerId, groupId) {
+        months?.map { m ->
+            m.copy(students = m.students.filter {
+                (groupId == null || it.student.groupId == groupId) && (centerId == null || it.centerId == centerId)
+            }.sortedWith(compareBy({ it.student.status == StudentStatus.SUSPENDED }, { it.centerName }, { it.groupName }, { it.student.fullName })))
+        }
+    }
+    var picked by remember { mutableStateOf<MonthYear?>(null) }
+    val open = lists?.firstOrNull { it.month == picked } ?: lists?.firstOrNull { it.students.isNotEmpty() } ?: lists?.firstOrNull()
+    var chosen by remember(open?.month, open?.students) {
+        mutableStateOf(open?.students.orEmpty().filter { it.wasHere && it.student.status == StudentStatus.ACTIVE }.map { it.student.id }.toSet())
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("الشهور الناقصة") },
+        text = {
+            if (lists == null || open == null) {
+                Text("لحظة واحدة...")
+                return@AlertDialog
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(lists, key = { it.month.toStorageKey() }) { m ->
+                        FilterChip(selected = m.month == open.month, onClick = { picked = m.month },
+                            label = { Text("${m.month.toArabicDisplay()} (${m.students.size})") })
+                    }
+                }
+                if (open.students.isEmpty()) {
+                    Text("كل الطلاب متسجل لهم شهر ${open.month.toArabicDisplay()} ✓", color = LedgerStatusColors.PaidText)
+                } else {
+                    Text("دول مش متسجل عليهم شهر ${open.month.toArabicDisplay()} خالص، لا دفعوا ولا عليهم. علّم على اللي عليه واختار تحت.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val all = open.students.map { it.student.id }.toSet()
+                    TextButton(onClick = { chosen = if (chosen == all) emptySet() else all }) {
+                        Text(if (chosen == all) "شيل العلامة من الكل" else "علّم على الكل (${all.size})")
+                    }
+                    LazyColumn(Modifier.weight(1f, fill = false)) {
+                        items(open.students, key = { it.student.id }) { s ->
+                            val id = s.student.id
+                            val toggle = { chosen = if (id in chosen) chosen - id else chosen + id }
+                            Row(Modifier.fillMaxWidth().clickable(onClick = toggle), verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = id in chosen, onCheckedChange = { toggle() })
+                                Column(Modifier.weight(1f)) {
+                                    Text(s.student.fullName + if (s.student.status == StudentStatus.SUSPENDED) " (مُعلّق)" else "",
+                                        style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${s.centerName} • ${s.groupName}", style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Text(Formatters.formatAmount(s.fee), style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                    Button(
+                        enabled = chosen.isNotEmpty(),
+                        onClick = { picked = open.month; onFill(chosen, open.month, true) },
+                        colors = ButtonDefaults.buttonColors(containerColor = LedgerStatusColors.UnpaidText),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("عليهم الشهر ده (${chosen.size})") }
+                    OutlinedButton(
+                        enabled = chosen.isNotEmpty(),
+                        onClick = { picked = open.month; onFill(chosen, open.month, false) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("مش عليهم، ما تسألنيش تاني (${chosen.size})") }
                 }
             }
         },

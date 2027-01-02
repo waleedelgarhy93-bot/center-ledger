@@ -19,6 +19,20 @@ data class MonthMoney(
     val isDebt: Boolean get() = !isPaid && expectedAmount > 0.0
 }
 
+/** A student with no record at all for a past month: nobody asks him for it until the teacher decides. */
+data class MissingStudent(
+    val student: StudentEntity,
+    val groupName: String,
+    val centerId: Long,
+    val centerName: String,
+    /** What the month would cost him. */
+    val fee: Double,
+    /** Attendance in that month or any earlier trace: he was surely (or most likely) here. */
+    val wasHere: Boolean
+)
+
+data class MissingMonth(val month: MonthYear, val students: List<MissingStudent>)
+
 data class Debt(val month: MonthYear, val amount: Double)
 
 data class MonthTotals(
@@ -89,13 +103,44 @@ object Accounts {
         records: List<MonthMoney>,
         currentKey: String,
         /** studentId -> first day (yyyy-MM-dd) he has any attendance. */
-        firstAttendance: Map<Long, String>
+        firstAttendance: Map<Long, String>,
+        /** True when his group really worked in that month (someone paid or attended): kept, the teacher decides. */
+        groupWorkedIn: (studentId: Long, monthKey: String) -> Boolean = { _, _ -> false }
     ): List<Long> = records.groupBy { it.studentId }.flatMap { (studentId, list) ->
         list.filter { r ->
             !r.isPaid && r.monthYear < currentKey &&
+                !groupWorkedIn(studentId, r.monthYear) &&
                 list.any { it.monthYear > r.monthYear && it.id < r.id } &&
                 list.none { it.isPaid && it.monthYear < r.monthYear } &&
                 (firstAttendance[studentId]?.take(7)?.let { it > r.monthYear } ?: true)
         }.map { it.id }
+    }
+
+    /** The [count] months before [current], newest first, with the students who have no record for each. */
+    fun missingMonths(
+        current: MonthYear,
+        students: List<StudentEntity>,
+        groups: Map<Long, StudyGroupEntity>,
+        centers: Map<Long, String>,
+        records: List<MonthMoney>,
+        /** studentId -> months (yyyy-MM) he has attendance in. */
+        attendedMonths: Map<Long, Set<String>>,
+        count: Int = 11
+    ): List<MissingMonth> {
+        val recorded = records.groupBy({ it.studentId }, { it.monthYear }).mapValues { it.value.toSet() }
+        return generateSequence(current.previous()) { it.previous() }.take(count).map { m ->
+            val key = m.toStorageKey()
+            MissingMonth(m, students.mapNotNull { st ->
+                val own = recorded[st.id].orEmpty()
+                val group = groups[st.groupId]
+                if (group == null || key in own) return@mapNotNull null
+                MissingStudent(
+                    student = st, groupName = group.groupName, centerId = group.centerId,
+                    centerName = centers[group.centerId].orEmpty(),
+                    fee = (group.monthlyFee - st.siblingDiscountAmount).coerceAtLeast(0.0),
+                    wasHere = own.any { it < key } || attendedMonths[st.id].orEmpty().any { it <= key }
+                )
+            })
+        }.toList()
     }
 }

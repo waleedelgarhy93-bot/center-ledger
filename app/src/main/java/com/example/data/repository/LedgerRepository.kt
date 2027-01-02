@@ -20,6 +20,7 @@ import com.example.data.model.StudentStatus
 import com.example.data.model.StudyGroupEntity
 import com.squareup.moshi.Moshi
 import com.example.data.model.Accounts
+import com.example.data.model.MissingMonth
 import com.example.data.model.MonthMoney
 import com.example.util.MonthYear
 import kotlinx.coroutines.flow.Flow
@@ -62,8 +63,14 @@ class LedgerRepository(
 
     /** Removes the false "unpaid" records older versions made (see [Accounts.phantomRecords]). */
     suspend fun removePhantomRecords(): Int = database.withTransaction {
-        val first = dao.getAllAttendance().groupBy { it.studentId }.mapValues { (_, l) -> l.minOf { it.dateKey } }
-        val ids = Accounts.phantomRecords(dao.getMonthMoney(), currentKey(), first)
+        val attendance = dao.getAllAttendance()
+        val first = attendance.groupBy { it.studentId }.mapValues { (_, l) -> l.minOf { it.dateKey } }
+        val groupOf = dao.getAllStudents().associate { it.id to it.groupId }
+        val money = dao.getMonthMoney()
+        // group + month in which somebody paid or attended
+        val worked = (money.filter { it.isPaid }.map { groupOf[it.studentId] to it.monthYear } +
+            attendance.map { groupOf[it.studentId] to it.dateKey.take(7) }).toHashSet()
+        val ids = Accounts.phantomRecords(money, currentKey(), first) { st, m -> (groupOf[st] to m) in worked }
         ids.chunked(500).forEach { dao.deleteMonthlyRecords(it) }
         ids.size
     }
@@ -76,6 +83,35 @@ class LedgerRepository(
                 dao.updateMonthlyRecord(it.copy(isPaid = true, expectedAmount = 0.0, paidAmount = 0.0, paymentDate = null))
             }
         }
+    }
+
+    /** Past months some students have no record for (see [Accounts.missingMonths]). */
+    suspend fun missingMonths(): List<MissingMonth> = database.withTransaction {
+        Accounts.missingMonths(
+            current = MonthYear.current(),
+            students = dao.getAllStudents(),
+            groups = dao.getAllStudyGroups().associateBy { it.id },
+            centers = dao.getAllCenters().associate { it.id to it.name },
+            records = dao.getMonthMoney(),
+            attendedMonths = dao.getAllAttendance().groupBy({ it.studentId }, { it.dateKey.take(7) }).mapValues { it.value.toSet() }
+        )
+    }
+
+    /** Records a missing month for these students: as owed, or as "معفي" when [owed] is false. Existing records stay. */
+    suspend fun fillMissingMonth(studentIds: Collection<Long>, monthYear: String, owed: Boolean): Int = database.withTransaction {
+        val have = dao.getMonthlyRecordsForMonth(monthYear).map { it.studentId }.toHashSet()
+        val wanted = studentIds.toSet() - have
+        val groups = dao.getAllStudyGroups().associateBy { it.id }
+        val rows = dao.getAllStudents().filter { it.id in wanted }.mapNotNull { st ->
+            val group = groups[st.groupId] ?: return@mapNotNull null
+            MonthlyRecordEntity(
+                studentId = st.id, groupId = st.groupId, monthYear = monthYear, isPaid = !owed,
+                expectedAmount = if (owed) (group.monthlyFee - st.siblingDiscountAmount).coerceAtLeast(0.0) else 0.0,
+                sessionStatuses = List(group.sessionsPerMonth.coerceAtLeast(1)) { SessionEntry() }
+            )
+        }
+        rows.forEach { dao.insertMonthlyRecordIgnore(it) }
+        rows.size
     }
 
     /** Puts a past month on every active student of the group who has no record for it. */

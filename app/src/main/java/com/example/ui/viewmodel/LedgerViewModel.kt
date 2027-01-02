@@ -772,6 +772,24 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Past months with no record; null until loaded. */
+    private val _missingMonths = MutableStateFlow<List<com.example.data.model.MissingMonth>?>(null)
+    val missingMonths: StateFlow<List<com.example.data.model.MissingMonth>?> = _missingMonths.asStateFlow()
+
+    fun loadMissingMonths() {
+        viewModelScope.launch { _missingMonths.value = repository.missingMonths() }
+    }
+
+    fun fillMissingMonth(studentIds: Set<Long>, month: MonthYear, owed: Boolean) {
+        viewModelScope.launch {
+            val n = repository.fillMissingMonth(studentIds, month.toStorageKey(), owed)
+            _missingMonths.value = repository.missingMonths()
+            _snackbarMessages.tryEmit(
+                if (owed) "شهر ${month.toArabicDisplay()} بقى على $n طالب" else "شهر ${month.toArabicDisplay()} مش محسوب على $n طالب"
+            )
+        }
+    }
+
     /** Charges the open past month to the group's students who have no record for it. */
     fun chargeOpenMonth(groupId: Long) {
         val m = _selectedMonth.value

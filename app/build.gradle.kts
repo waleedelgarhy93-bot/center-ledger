@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.centerledger.k7m9qx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 9
-    versionName = "1.8"
+    versionCode = 11
+    versionName = "1.10"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -94,8 +94,11 @@ fun PaymentsScreen(
     onOpenMonth: (com.example.util.MonthYear) -> Unit = {},
     onMessage: (String) -> Unit = {},
     /** The student's months window. */
-    monthsDialog: @Composable (com.example.data.model.StudentEntity, () -> Unit) -> Unit = { _, _ -> }
+    monthsDialog: @Composable (com.example.data.model.StudentEntity, () -> Unit) -> Unit = { _, _ -> },
+    /** Past months not recorded on some students. */
+    missingDialog: @Composable (() -> Unit) -> Unit = {}
 ) {
+    var showMissing by remember { mutableStateOf(false) }
     var monthsOf by remember { mutableStateOf<com.example.data.model.StudentEntity?>(null) }
     var undoRow by remember { mutableStateOf<PaymentRowUi?>(null) }
     var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initialTab) }
@@ -205,6 +208,11 @@ fun PaymentsScreen(
                     )
                 }
                 if (tab == 2) {
+                    item {
+                        androidx.compose.material3.OutlinedButton(onClick = { showMissing = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text("فيه شهر قديم مش ظاهر على طالب؟ راجع الشهور الناقصة")
+                        }
+                    }
                     if (state.debtors.isEmpty()) {
                         item {
                             Text("مافيش حد عليه فلوس من شهور قبل ${state.selectedMonth.toArabicDisplay()} ✓", color = LedgerStatusColors.PaidText,
@@ -268,6 +276,7 @@ fun PaymentsScreen(
     }
 
     monthsOf?.let { st -> monthsDialog(st) { monthsOf = null } }
+    if (showMissing) missingDialog { showMissing = false }
 
     if (showAddExpense) {
         var title by remember { mutableStateOf("") }

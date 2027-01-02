@@ -46,6 +46,55 @@ class AccountsTest {
         assertTrue(Accounts.phantomRecords(listOf(money(10, 1, "2026-12"), money(20, 1, "2026-11", true)), cur, emptyMap()).isEmpty())
     }
 
+    /** Group opened in December first, November marked afterwards: whoever did not pay November still owes it. */
+    @Test
+    fun missingNovemberComesBack() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java).allowMainThreadQueries().build()
+        val dao = db.ledgerDao()
+        val repo = LedgerRepository(db)
+        val now = MonthYear.current()
+        val m1 = now.previous()
+        val m2 = m1.previous()
+        val c = dao.insertCenter(CenterEntity(name = "c"))
+        val s = dao.insertGradeStage(GradeStageEntity(name = "s"))
+        suspend fun group() = dao.insertStudyGroup(StudyGroupEntity(centerId = c, gradeStageId = s, groupName = "g", scheduleDaysAndTime = "", monthlyFee = 200.0))
+        suspend fun rec(st: Long, g: Long, m: MonthYear, paid: Boolean = false) = dao.insertMonthlyRecordIgnore(
+            MonthlyRecordEntity(studentId = st, groupId = g, monthYear = m.toStorageKey(), isPaid = paid, expectedAmount = 200.0, paidAmount = if (paid) 200.0 else 0.0))
+        val g1 = group(); val g2 = group()
+        val late = dao.insertStudent(StudentEntity(groupId = g1, fullName = "late"))
+        val payer = dao.insertStudent(StudentEntity(groupId = g1, fullName = "payer"))
+        val other = dao.insertStudent(StudentEntity(groupId = g2, fullName = "other"))
+        rec(late, g1, m1); rec(payer, g1, m1); rec(other, g2, m1)
+        rec(late, g1, m2); rec(payer, g1, m2, paid = true); rec(other, g2, m2)
+
+        // the rule of 1.8 removed both; now only the one whose group shows no work that month goes
+        assertEquals(2, Accounts.phantomRecords(dao.getMonthMoney(), now.toStorageKey(), emptyMap()).size)
+        assertEquals(1, repo.removePhantomRecords())
+        assertEquals(listOf(m2, m1), Accounts.debtsBefore(dao.getMonthMoney(), now).getValue(late).map { it.month })
+
+        // the removed one is listed, not ticked by itself, and comes back
+        val missing = repo.missingMonths()
+        assertTrue(missing.first { it.month == m1 }.students.isEmpty())
+        val row = missing.first { it.month == m2 }.students.single()
+        assertEquals(other, row.student.id)
+        assertFalse(row.wasHere)
+        assertEquals(1, repo.fillMissingMonth(setOf(other, payer), m2.toStorageKey(), true))
+        assertEquals(listOf(m2, m1), Accounts.debtsBefore(dao.getMonthMoney(), now).getValue(other).map { it.month })
+        assertTrue(dao.getMonthlyRecord(payer, m2.toStorageKey())!!.isPaid)
+
+        // "not on him": no debt and not asked again
+        val m3 = m2.previous()
+        assertEquals(1, repo.fillMissingMonth(setOf(late), m3.toStorageKey(), false))
+        assertFalse(m3 in Accounts.debtsBefore(dao.getMonthMoney(), now).getValue(late).map { it.month })
+        assertFalse(repo.missingMonths().first { it.month == m3 }.students.any { it.student.id == late })
+
+        // attendance proves he was here
+        val m4 = m3.previous()
+        dao.insertAttendanceList(listOf(AttendanceEntity(studentId = other, groupId = g2, dateKey = m4.toStorageKey() + "-05", state = "PRESENT")))
+        assertTrue(repo.missingMonths().first { it.month == m4 }.students.first { it.student.id == other }.wasHere)
+        db.close()
+    }
+
     @Test
     fun repositoryPaysOldMonths() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java).allowMainThreadQueries().build()

@@ -361,7 +361,18 @@ private fun CenterLedgerApp(
                 teacher = teacherName,
                 onOpenMonth = viewModel::openMonth,
                 onMessage = viewModel::emitMessage,
-                monthsDialog = monthsDialog
+                monthsDialog = monthsDialog,
+                missingDialog = { close ->
+                    val missing by viewModel.missingMonths.collectAsStateWithLifecycle()
+                    LaunchedEffect(Unit) { viewModel.loadMissingMonths() }
+                    com.example.ui.screens.MissingMonthsDialog(
+                        months = missing,
+                        centerId = paymentsState.selectedCenterId,
+                        groupId = paymentsState.selectedGroupId,
+                        onFill = viewModel::fillMissingMonth,
+                        onDismiss = close
+                    )
+                }
             )
         }
 
